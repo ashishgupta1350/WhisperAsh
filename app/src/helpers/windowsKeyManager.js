@@ -14,6 +14,8 @@ const EventEmitter = require("events");
 const fs = require("fs");
 const debugLogger = require("./debugLogger");
 
+const WHISPERASH_SHORTCUTS = "--whisperash-shortcuts";
+
 class WindowsKeyManager extends EventEmitter {
   constructor() {
     super();
@@ -29,7 +31,12 @@ class WindowsKeyManager extends EventEmitter {
    */
   setKeys(keys) {
     if (!this.isSupported) return;
-    const desired = new Set(keys.filter(Boolean));
+    const soloRightAlt = keys.find((key) => /^Right(?:Alt|Option)$/i.test(key));
+    const desired = new Map(
+      keys.filter((key) => key && key !== soloRightAlt).map((key) => [key, [key]])
+    );
+    const whisperAshArgs = soloRightAlt ? [WHISPERASH_SHORTCUTS, soloRightAlt] : [WHISPERASH_SHORTCUTS];
+    desired.set(whisperAshArgs.join(" "), whisperAshArgs);
 
     for (const key of [...this.listeners.keys()]) {
       if (!desired.has(key)) this._stopKey(key);
@@ -47,15 +54,15 @@ class WindowsKeyManager extends EventEmitter {
       return;
     }
 
-    for (const key of desired) {
-      if (!this.listeners.has(key)) this._startKey(key, listenerPath);
+    for (const [key, args] of desired) {
+      if (!this.listeners.has(key)) this._startKey(key, listenerPath, args);
     }
   }
 
-  _startKey(key, listenerPath) {
+  _startKey(key, listenerPath, args) {
     let child;
     try {
-      child = spawn(listenerPath, [key], {
+      child = spawn(listenerPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -82,7 +89,7 @@ class WindowsKeyManager extends EventEmitter {
       for (const raw of lines) {
         if (this.listeners.get(key) !== child) return;
         const line = raw.trim();
-        if (line) this.handleOutputLine(line, key);
+        if (line) this.handleOutputLine(line, key, args[1]);
       }
     });
 
@@ -105,7 +112,7 @@ class WindowsKeyManager extends EventEmitter {
     child.on("close", (code, signal) => {
       const trailingLine = lineBuffer.trim();
       if (trailingLine && this.listeners.get(key) === child) {
-        this.handleOutputLine(trailingLine, key);
+        this.handleOutputLine(trailingLine, key, args[1]);
       }
 
       // wasTracked is false for intentional stops (_stopKey deletes first), so this
@@ -134,7 +141,21 @@ class WindowsKeyManager extends EventEmitter {
     }
   }
 
-  handleOutputLine(line, key) {
+  handleOutputLine(line, key, soloRightAlt) {
+    if (key.startsWith(WHISPERASH_SHORTCUTS)) {
+      if (line === "RETRANSCRIBE" || line === "PRECISE_DICTATION") {
+        this.emit("whisperash-shortcut", line === "RETRANSCRIBE" ? "retry" : "precise");
+        return;
+      }
+      if (line === "SOLO_TAP" || line === "SOLO_HOLD") {
+        if (soloRightAlt) {
+          this.emit("key-down", soloRightAlt, { held: line === "SOLO_HOLD" });
+          if (line === "SOLO_TAP") this.emit("key-up", soloRightAlt);
+        }
+        return;
+      }
+      if (line === "KEY_UP" && soloRightAlt) key = soloRightAlt;
+    }
     if (line === "READY") {
       debugLogger.debug("[WindowsKeyManager] Listener ready", { key });
       this.emit("ready", key);

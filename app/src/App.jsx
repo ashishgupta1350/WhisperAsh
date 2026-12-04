@@ -204,6 +204,8 @@ export default function App() {
     isRecording,
     isProcessing,
     isAssistantVoice,
+    isWhisperAshRetrying,
+    isPreciseDictation,
     isPreparing,
     isStopping,
     micCaptureStatus,
@@ -420,6 +422,8 @@ export default function App() {
       case "unavailable":
         return t("app.mic.waitingForMicrophone");
       case "processing":
+        if (isWhisperAshRetrying) return "Re-transcribing with Gemini";
+        if (isPreciseDictation) return "Transcribing with Gemini";
         return t("app.mic.processing");
       default:
         return formatPillHotkeyLabel(hotkey);
@@ -550,6 +554,8 @@ export default function App() {
               ref={buttonRef}
               variant={panelOpen ? "panel" : "floating"}
               state={commonPillState}
+              precisionMode={isPreciseDictation}
+              retryMode={isWhisperAshRetrying}
               expanded={!panelOpen && isCompactPill}
               collapseToLogo={listeningEntrance.collapseToLogo}
               waveformVisible={listeningEntrance.waveformVisible}

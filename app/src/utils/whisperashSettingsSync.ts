@@ -188,8 +188,13 @@ export interface WhisperAshBridge {
   /** The pending meeting request ("toggle" = hotkey, "start"), once; null when none. */
   meetingRetranscribe: (id: string) => Promise<WhisperAshMeetingResult<WhisperAshMeetingSummary>>;
   meetingUndoRetranscribe: (id: string) => Promise<WhisperAshMeetingResult<WhisperAshMeetingDetail | null>>;
-  /** Gemini 3.6 Flash on a dictation's saved audio; the caller cleans it up and saves it. */
+  /** Gemini on a dictation's saved audio; the caller cleans it up and saves it. */
   retranscribeDictation: (id: number) => Promise<WhisperAshMeetingResult<{ rawText: string; model: string }>>;
+  transcribePrecise: (payload: {
+    audio: ArrayBuffer;
+    mimeType: string;
+    occurredAt: string;
+  }) => Promise<WhisperAshMeetingResult<{ rawText: string; model: string }>>;
   /** The pending meeting request ("toggle" = hotkey, "start", "stop", "open"), once; null when none. */
   meetingTakeHotkey: () => Promise<"toggle" | "start" | "stop" | "open" | null>;
   meetingRequest: (mode: "stop" | "open") => Promise<{ ok: boolean }>;

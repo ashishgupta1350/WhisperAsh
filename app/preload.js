@@ -134,6 +134,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   captureDictationTarget: () => ipcRenderer.invoke("capture-dictation-target"),
   captureDictationAppCategory: () => ipcRenderer.invoke("capture-dictation-app-category"),
   onToggleDictation: registerListener("toggle-dictation", (callback) => () => callback()),
+  onWhisperAshDictationShortcut: registerListener("whisperash-dictation-shortcut", (cb) => (_event, action) => cb(action)),
   onToggleVoiceAgent: registerListener("toggle-voice-agent", (callback) => () => callback()),
   onToggleTranslation: registerListener("toggle-translation", (callback) => () => callback()),
   onMeetingStartRefused: registerListener(
@@ -199,8 +200,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   deleteAllAudio: () => ipcRenderer.invoke("delete-all-audio"),
   syncRetentionSettings: (settings) => ipcRenderer.send("retention-settings-changed", settings),
   retryTranscription: (id, settings) => ipcRenderer.invoke("retry-transcription", id, settings),
-  updateTranscriptionText: (id, text, rawText) =>
-    ipcRenderer.invoke("update-transcription-text", id, text, rawText),
+  updateTranscriptionText: (id, text, rawText, status) =>
+    ipcRenderer.invoke("update-transcription-text", id, text, rawText, status),
   getTranscriptionById: (id) => ipcRenderer.invoke("get-transcription-by-id", id),
 
   // Dictionary functions
@@ -1699,6 +1700,7 @@ contextBridge.exposeInMainWorld("whisperash", {
   meetingRetranscribe: (id) => ipcRenderer.invoke("whisperash-meeting-retranscribe", { id }),
   meetingUndoRetranscribe: (id) => ipcRenderer.invoke("whisperash-meeting-undo-retranscribe", { id }),
   retranscribeDictation: (id) => ipcRenderer.invoke("whisperash-retranscribe-dictation", { id }),
+  transcribePrecise: (payload) => ipcRenderer.invoke("whisperash-transcribe-precise", payload),
   meetingTakeHotkey: () => ipcRenderer.invoke("whisperash-meeting-take-hotkey"),
   // The pill: recorder state (from the control panel) and its Stop / Open actions.
   meetingRequest: (mode) => ipcRenderer.invoke("whisperash-meeting-request", { mode }),

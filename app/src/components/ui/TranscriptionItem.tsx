@@ -52,7 +52,7 @@ interface TranscriptionItemProps {
   onShowAudioInFolder?: (id: number) => void;
   onRetryTranscription?: (id: number, options?: { isRecover?: boolean }) => Promise<void>;
   onOpenSettings?: (section?: string) => void;
-  /** WhisperAsh "Re-transcribe (better model)": Gemini 3.6 Flash + GPT-OSS 120B cleanup. */
+  /** Re-transcribe with Gemini, then run dictation cleanup. */
   onRetranscribeBetter?: (id: number) => Promise<void>;
   onUndoRetranscribe?: (id: number) => Promise<void>;
   canUndoRetranscribe?: boolean;
@@ -266,7 +266,7 @@ export default function TranscriptionItem({
       {isRetranscribing && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 size={12} className="animate-spin" />
-          Re-transcribing with Gemini 3.6 Flash, then cleaning up…
+          Re-transcribing with Gemini, then cleaning up…
         </div>
       )}
       <div className="mt-1.5">

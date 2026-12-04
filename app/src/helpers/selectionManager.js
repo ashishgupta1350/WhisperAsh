@@ -180,6 +180,13 @@ class SelectionManager {
   // same reason captureSelectedText does: the stop-press probe can still be
   // running when fast transcription reaches the paste. Carries the window's
   // identity so the paste can judge whether restoring it makes sense.
+  async isWinTargetForeground(target) {
+    if (target?.kind !== "win-hwnd") return false;
+    const current = await this._probeTarget();
+    return current?.id === target.id && current?.exeName === target.exeName &&
+      this._targetTitles.get(current) === this._targetTitles.get(target);
+  }
+
   async getWinTarget() {
     while (this._captureTargetPromise) {
       await this._captureTargetPromise;

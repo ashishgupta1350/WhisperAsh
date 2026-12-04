@@ -1714,13 +1714,15 @@ declare global {
           allowClipboardFallback?: boolean;
           /** Paste exactly this text: no smart spacing, no AutoLearn. */
           raw?: boolean;
+          /** Windows shortcut paste is skipped if focus moved to another window. */
+          requireOriginalForeground?: boolean;
         }
       ) => Promise<
         | {
             success: true;
             pasted: boolean;
             reason?:
-              "modifiers-held" | "accessibility-missing" | "wl-copy-missing" | "wl-copy-failed";
+              "modifiers-held" | "accessibility-missing" | "wl-copy-missing" | "wl-copy-failed" | "target-changed";
           }
         | {
             success: false;
@@ -1772,6 +1774,7 @@ declare global {
       captureDictationTarget?: () => Promise<{ success: boolean; pid: number | null }>;
       captureDictationAppCategory?: () => Promise<ToneAppCategory>;
       onToggleDictation: (callback: () => void) => () => void;
+      onWhisperAshDictationShortcut?: (callback: (action: "retry" | "precise") => void) => () => void;
       onToggleVoiceAgent?: (callback: () => void) => () => void;
       onToggleTranslation?: (callback: () => void) => () => void;
       onMeetingStartRefused?: (callback: (code: string) => void) => () => void;
@@ -1861,7 +1864,7 @@ declare global {
       ) => Promise<{ id: number; success: boolean; transcription?: TranscriptionItem }>;
       getTranscriptions: (
         limit?: number,
-        options?: { includeDiscarded?: boolean }
+        options?: { includeDiscarded?: boolean; localDictationAudio?: boolean }
       ) => Promise<TranscriptionItem[]>;
       recordAnalyticsEvent: (
         input: AnalyticsEventInput
@@ -1961,7 +1964,8 @@ declare global {
       updateTranscriptionText: (
         id: number,
         text: string,
-        rawText: string
+        rawText: string | null,
+        status?: { status: "completed" | "failed" | "discarded"; errorMessage?: string | null; errorCode?: string | null }
       ) => Promise<{ success: boolean; transcription?: TranscriptionItem; error?: string }>;
 
       // Dictionary operations

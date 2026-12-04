@@ -32,6 +32,40 @@ static BOOL g_leftWinDown = FALSE;
 static BOOL g_rightWinDown = FALSE;
 static BOOL g_altGrCtrlDown = FALSE;
 
+// One hook arbitrates both WhisperAsh chords and the optional standalone Right
+// Alt binding. An undecided modifier press must not start ordinary dictation.
+static BOOL g_whisperashShortcuts = FALSE;
+static BOOL g_whisperashSoloAlt = FALSE;
+static BOOL g_whisperashAltDown = FALSE;
+static BOOL g_whisperashAltUsed = FALSE;
+static BOOL g_whisperashSoloHeld = FALSE;
+static BOOL g_whisperashSoloInput = FALSE;
+static BOOL g_whisperashConsumed[256];
+static UINT_PTR g_whisperashHoldTimer = 0;
+
+static void EmitKeyEvent(const char* event) {
+    puts(event);
+    fflush(stdout);
+}
+
+static void StopWhisperAshHoldTimer(void) {
+    if (!g_whisperashHoldTimer) return;
+    KillTimer(NULL, g_whisperashHoldTimer);
+    g_whisperashHoldTimer = 0;
+}
+
+static VOID CALLBACK WhisperAshHoldReady(HWND window, UINT message, UINT_PTR timer, DWORD time) {
+    (void)window;
+    (void)message;
+    (void)time;
+    if (timer != g_whisperashHoldTimer) return;
+    StopWhisperAshHoldTimer();
+    if (g_whisperashAltDown && !g_whisperashAltUsed) {
+        g_whisperashSoloHeld = TRUE;
+        EmitKeyEvent("SOLO_HOLD");
+    }
+}
+
 // On AltGr layouts (e.g. AZERTY) Windows sends a synthetic Left Ctrl before
 // every Right Alt press, marked by 0x200 in its scan code. It is not a Ctrl
 // press, so AltGr must not satisfy a Ctrl+Alt hotkey. See #2762.
@@ -199,6 +233,47 @@ DWORD ParseKeyCode(const char* keyName) {
     return (DWORD)atoi(keyName);
 }
 
+static BOOL HandleWhisperAshShortcut(const KBDLLHOOKSTRUCT* kbd, BOOL isKeyDown, BOOL isKeyUp,
+                                    BOOL isModifierEvent) {
+    const DWORD key = kbd->vkCode;
+    if (key == VK_RMENU) {
+        if (isKeyDown && !g_whisperashAltDown) {
+            g_whisperashAltDown = TRUE;
+            // Remapped keyboard chords may be injected. Never start standalone
+            // dictation on a synthetic Alt tap (Windows paste also restores modifiers).
+            g_whisperashSoloInput = g_whisperashSoloAlt && !(kbd->flags & LLKHF_INJECTED);
+            g_whisperashAltUsed = g_ctrlDown || g_shiftDown || g_leftWinDown || g_rightWinDown ||
+                                   (GetAsyncKeyState(VK_LMENU) & 0x8000);
+            g_whisperashSoloHeld = FALSE;
+            if (g_whisperashSoloInput && !g_whisperashAltUsed) {
+                g_whisperashHoldTimer = SetTimer(NULL, 0, 450, WhisperAshHoldReady);
+            }
+        } else if (isKeyUp && g_whisperashAltDown) {
+            StopWhisperAshHoldTimer();
+            g_whisperashAltDown = FALSE;
+            if (g_whisperashSoloHeld) EmitKeyEvent("KEY_UP");
+            else if (g_whisperashSoloInput && !g_whisperashAltUsed) EmitKeyEvent("SOLO_TAP");
+        }
+        return FALSE;
+    }
+
+    if (key < 256 && g_whisperashConsumed[key]) {
+        if (isKeyUp) g_whisperashConsumed[key] = FALSE;
+        return TRUE; // also swallow repeats and the release, whatever released first
+    }
+    if (!isKeyDown || !g_whisperashAltDown || g_whisperashSoloHeld) return FALSE;
+
+    StopWhisperAshHoldTimer();
+    g_whisperashAltUsed = TRUE;
+    if (isModifierEvent || g_ctrlDown || g_shiftDown || g_leftWinDown || g_rightWinDown ||
+        (GetAsyncKeyState(VK_LMENU) & 0x8000)) return FALSE;
+    if (key != 'M' && key != VK_OEM_COMMA) return FALSE;
+
+    g_whisperashConsumed[key] = TRUE;
+    EmitKeyEvent(key == 'M' ? "RETRANSCRIBE" : "PRECISE_DICTATION");
+    return TRUE;
+}
+
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION) {
         KBDLLHOOKSTRUCT* kbd = (KBDLLHOOKSTRUCT*)lParam;
@@ -217,6 +292,11 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         if ((isKeyDown || isKeyUp) && isModifierEvent) {
             UpdateModifierState(kbd->vkCode, isKeyDown);
             SyncModifierState(kbd->vkCode);
+        }
+
+        if (g_whisperashShortcuts) {
+            if (HandleWhisperAshShortcut(kbd, isKeyDown, isKeyUp, isModifierEvent)) return 1;
+            return CallNextHookEx(g_hook, nCode, wParam, lParam);
         }
 
         // Stop an active press as soon as one of its required modifiers is released.
@@ -350,18 +430,26 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    g_targetVk = ParseCompoundHotkey(argv[1]);
-    if (g_targetVk == 0 && (g_requireCtrl || g_requireAlt || g_requireShift || g_requireWin)) {
-        g_useModifiersOnly = TRUE;
+    if (strcmp(argv[1], "--whisperash-shortcuts-version") == 0) {
+        puts("1");
+        return 0;
+    }
+    g_whisperashShortcuts = strcmp(argv[1], "--whisperash-shortcuts") == 0;
+    g_whisperashSoloAlt = g_whisperashShortcuts && argc > 2;
+    if (!g_whisperashShortcuts) {
+        g_targetVk = ParseCompoundHotkey(argv[1]);
+        if (g_targetVk == 0 && (g_requireCtrl || g_requireAlt || g_requireShift || g_requireWin)) {
+            g_useModifiersOnly = TRUE;
+        }
     }
 
-    if (g_targetVk == 0 && !g_useModifiersOnly) {
+    if (!g_whisperashShortcuts && g_targetVk == 0 && !g_useModifiersOnly) {
         fprintf(stderr, "Error: Invalid key '%s'\n", argv[1]);
         return 1;
     }
 
     // Log what we're listening for
-    fprintf(stderr, "Listening for: %s (VK=0x%02X, Ctrl=%d, Alt=%d, Shift=%d, Win=%d, ModOnly=%d)\n",
+    fprintf(stderr, "Listening for: %s (VK=0x%02lX, Ctrl=%d, Alt=%d, Shift=%d, Win=%d, ModOnly=%d)\n",
             argv[1], g_targetVk, g_requireCtrl, g_requireAlt, g_requireShift, g_requireWin, g_useModifiersOnly);
 
     // Set up console handler for clean shutdown

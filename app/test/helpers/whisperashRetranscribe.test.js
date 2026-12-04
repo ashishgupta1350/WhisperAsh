@@ -78,3 +78,38 @@ test("re-transcribe: a failed or empty Gemini answer changes nothing", async () 
   await assert.rejects(retranscribeDictationEntry(ENTRY, empty), /no text/);
   assert.equal(empty.saves.length, 0);
 });
+
+test("a failed history row becomes completed, and Undo restores its error state", async () => {
+  const { retranscribeDictationEntry, undoRetranscribe } = await load();
+  const updates = [];
+  const d = deps({
+    save: async (_id, text, _raw, status) => {
+      updates.push({ text, status });
+      return { success: true };
+    },
+  });
+  await retranscribeDictationEntry({
+    ...ENTRY, text: "", raw_text: null, status: "failed", error_message: "Timed out", error_code: "TIMEOUT",
+  }, d);
+  assert.deepEqual(updates[0].status, { status: "completed" });
+  assert.equal(await undoRetranscribe(ENTRY.id, d), true);
+  assert.deepEqual(updates[1], {
+    text: "", status: { status: "failed", errorMessage: "Timed out", errorCode: "TIMEOUT" },
+  });
+});
+
+test("a cancelled re-transcription neither cleans up nor replaces the history entry", async () => {
+  const { retranscribeDictationEntry, canUndoRetranscribe } = await load();
+  let current = true;
+  const d = deps({
+    transcribe: async () => {
+      current = false;
+      return { ok: true, result: { rawText: "late answer", model: "gemini-3.6-flash" } };
+    },
+    shouldContinue: () => current,
+  });
+  await assert.rejects(retranscribeDictationEntry(ENTRY, d), /cancelled/);
+  assert.equal(d.cleanups.length, 0);
+  assert.equal(d.saves.length, 0);
+  assert.equal(canUndoRetranscribe(ENTRY.id, d.storage), false);
+});

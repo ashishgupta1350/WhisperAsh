@@ -946,19 +946,54 @@ function setupWhisperAshMeetings() {
   ipcMain.handle("whisperash-meeting-rename", guard((p) => m.rename(p)));
   ipcMain.handle("whisperash-meeting-retranscribe", guard((p) => m.retranscribe(p)));
   ipcMain.handle("whisperash-meeting-undo-retranscribe", guard((p) => m.undoRetranscribe(p)));
-  // "Re-transcribe (better model)" for a dictation: Gemini 3.6 Flash on the saved audio; the
-  // renderer cleans the result up (Groq gpt-oss-120b) and saves it. Never the OpenWhispr cloud.
-  const { retranscribeDictation } = require("./src/helpers/whisperashMeetings");
+  // The renderer cleans up both precise dictations and retries before saving.
+  const { retranscribeDictation, CONSTANTS } = require("./src/helpers/whisperashMeetings");
+  const { transcribeWithGemini4Live } = require("./src/helpers/whisperashLiveTranscription");
+  const transcribePrecisely = async (audio, mimeType = "audio/webm") => {
+    const context = m._ctx();
+    const key = String(context.keys.gemini || "").trim();
+    if (key) return transcribeWithGemini4Live(audio, { key });
+    // The WhisperAsh account gateway supports Gemini's file API only.
+    return {
+      rawText: await retranscribeDictation({ ...context, mimeType }, audio),
+      model: CONSTANTS.BETTER_MODEL,
+    };
+  };
   ipcMain.handle(
     "whisperash-retranscribe-dictation",
     guard(async ({ id }) => {
-      if (!databaseManager.getTranscriptionById(id)) throw new Error("This dictation is no longer in history.");
+      const entry = databaseManager.getTranscriptionById(id);
+      if (!entry || entry.deleted_at) throw new Error("This dictation is no longer in history.");
       const audio = ipcHandlers?.audioStorageManager?.getAudioBuffer(id);
       if (!audio) throw new Error("The audio for this dictation is no longer saved.");
-      const ctx = m._ctx();
-      return { rawText: await retranscribeDictation({ ...ctx, mimeType: "audio/webm" }, audio), model: "gemini-3.6-flash" };
+      return transcribePrecisely(audio);
     })
   );
+  ipcMain.handle("whisperash-transcribe-precise", async (event, payload) => {
+    if (event.sender !== windowManager?.mainWindow?.webContents) {
+      return { ok: false, error: "Precise dictation is available from the WhisperAsh dot." };
+    }
+    return guard(async ({ audio, mimeType, occurredAt }) => {
+      if (!(audio instanceof ArrayBuffer) || audio.byteLength === 0) {
+        throw new Error("No microphone audio was captured.");
+      }
+      if (audio.byteLength > 15 * 1024 * 1024) {
+        throw new Error("The recording is too large for precise dictation. Try a shorter recording.");
+      }
+      if (databaseManager.accountChangedSince(occurredAt)) {
+        throw new Error("The WhisperAsh account changed during this dictation.");
+      }
+      const format = typeof mimeType === "string" ? mimeType.split(";")[0] : null;
+      const result = await transcribePrecisely(
+        Buffer.from(audio),
+        ["audio/webm", "audio/wav", "audio/ogg", "audio/mp4"].includes(format) ? format : "audio/webm"
+      );
+      if (databaseManager.accountChangedSince(occurredAt)) {
+        throw new Error("The WhisperAsh account changed during this dictation.");
+      }
+      return result;
+    })(event, payload);
+  });
 }
 
 function registerSidecars() {
@@ -2182,7 +2217,7 @@ async function startApp() {
     // drives other windows (matching their globalShortcut callbacks and macOS).
     const WA_HOLD_MS = 450;
     let waHotkeyHold = null;
-    const dispatchNativeKeyDown = (key) => {
+    const dispatchNativeKeyDown = (key, { held = false } = {}) => {
       hotkeyManager.logHotkeyEvent("native-listener", "down", key);
       if (hotkeyManager.slotHasHotkey("dictation", key)) {
         if (!isLiveWindow(windowManager.mainWindow)) return;
@@ -2193,7 +2228,7 @@ async function startApp() {
           // (hands-free); holding the key past HOLD_MS records until release.
           const startedRecording = !windowManager.isDictating();
           windowManager.sendToggleDictation();
-          waHotkeyHold = { key, downAt: Date.now(), startedRecording };
+          waHotkeyHold = { key, downAt: Date.now() - (held ? WA_HOLD_MS : 0), startedRecording };
         }
         return;
       }
@@ -2234,6 +2269,9 @@ async function startApp() {
 
     nativeKeyManager.on("key-down", dispatchNativeKeyDown);
     nativeKeyManager.on("key-up", dispatchNativeKeyUp);
+    if (isWindows) {
+      nativeKeyManager.on("whisperash-shortcut", (action) => windowManager.sendWhisperAshShortcut(action));
+    }
 
     nativeKeyManager.on("error", (error) => {
       debugLogger.warn("[Push-to-Talk] Native key listener error", { error: error.message });

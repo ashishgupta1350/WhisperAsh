@@ -4074,6 +4074,26 @@ EOF`,
               </SettingsPanel>
             </div>
 
+            {getCachedPlatform() === "win32" && (
+              <div>
+                <SectionHeader title="Precise dictation" />
+                <SettingsPanel>
+                  <SettingsPanelRow>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Re-transcribe the last dictation</span>
+                      <kbd className="text-sm text-muted-foreground">Right Alt+M</kbd>
+                    </div>
+                  </SettingsPanelRow>
+                  <SettingsPanelRow>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Start or stop a new Gemini precision dictation</span>
+                      <kbd className="text-sm text-muted-foreground">Right Alt+,</kbd>
+                    </div>
+                  </SettingsPanelRow>
+                </SettingsPanel>
+              </div>
+            )}
+
             {/* Voice Agent Hotkey */}
             {agentAllowedByPolicy && (
               <div>

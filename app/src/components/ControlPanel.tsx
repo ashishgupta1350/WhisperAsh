@@ -99,6 +99,7 @@ import { applyChineseScript, resolveChineseScriptTarget } from "../utils/chinese
 import { getAgentName } from "../utils/agentName";
 import {
   canUndoRetranscribe,
+  cleanupWhisperAshDictation,
   retranscribeDictationEntry,
   undoRetranscribe,
 } from "../utils/whisperashRetranscribe";
@@ -831,8 +832,12 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
     })();
     return {
       storage,
-      save: async (id: number, text: string, rawText: string | null) =>
-        window.electronAPI.updateTranscriptionText(id, text, rawText),
+      save: (
+        id: number,
+        text: string,
+        rawText: string | null,
+        status?: Parameters<typeof window.electronAPI.updateTranscriptionText>[3]
+      ) => window.electronAPI.updateTranscriptionText(id, text, rawText, status),
     };
   }, []);
 
@@ -852,24 +857,11 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
         const entry = await window.electronAPI.getTranscriptionById(id);
         if (!entry) throw new Error("This dictation is no longer in history.");
         const outcome = await retranscribeDictationEntry(
-          { id, text: entry.text, raw_text: entry.raw_text ?? null },
+          { ...entry, raw_text: entry.raw_text ?? null },
           {
             ...retranscribeDeps(),
             transcribe: (entryId) => bridge.retranscribeDictation(entryId),
-            cleanup: async (rawText, model) => {
-              const [{ default: ReasoningService }, { getSettings: getStoreSettings }] = await Promise.all([
-                import("../services/ReasoningService"),
-                import("../stores/settingsStore"),
-              ]);
-              const s = getStoreSettings();
-              return ReasoningService.processText(rawText, model, getAgentName(), {
-                provider: "groq",
-                inferenceScope: "dictationCleanup",
-                disableThinking: s.cleanupDisableThinking,
-                reasoningEffort: s.cleanupReasoningEffort,
-                requireCompleteOutput: true,
-              });
-            },
+            cleanup: cleanupWhisperAshDictation,
           }
         );
         toast({

@@ -2891,15 +2891,16 @@ class DatabaseManager {
     }
   }
 
-  getTranscriptions(limit = 50, { includeDiscarded = false } = {}) {
+  getTranscriptions(limit = 50, { includeDiscarded = false, localDictationAudio = false } = {}) {
     try {
       if (!this.db) {
         throw new Error("Database not initialized");
       }
       const statusFilter = includeDiscarded ? "" : " AND status != 'discarded'";
+      const audioFilter = localDictationAudio ? " AND has_audio = 1 AND route_kind IS NULL" : "";
       const scope = this._ownedRowScope("transcriptions");
       const stmt = this.db.prepare(
-        `SELECT * FROM transcriptions WHERE deleted_at IS NULL${statusFilter} AND ${scope.sql} ORDER BY timestamp DESC LIMIT ?`
+        `SELECT * FROM transcriptions WHERE deleted_at IS NULL${statusFilter}${audioFilter} AND ${scope.sql} ORDER BY timestamp DESC, id DESC LIMIT ?`
       );
       const transcriptions = stmt.all(...scope.params, limit);
       return transcriptions;
@@ -3103,7 +3104,7 @@ class DatabaseManager {
     }
   }
 
-  updateTranscriptionText(id, text, rawText) {
+  updateTranscriptionText(id, text, rawText, status) {
     try {
       if (!this.db) throw new Error("Database not initialized");
       const stmt = this.db.prepare("UPDATE transcriptions SET text = ?, raw_text = ? WHERE id = ?");
@@ -3115,6 +3116,7 @@ class DatabaseManager {
           this._invalidateAnalyticsHistoryFromTranscription(id);
         }
         stmt.run(text, rawText, id);
+        if (status) this.updateTranscriptionStatus(id, status.status, status.errorMessage, status.errorCode);
       })();
       return { success: true };
     } catch (error) {

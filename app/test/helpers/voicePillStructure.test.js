@@ -58,12 +58,15 @@ test("thinking and recording keep the same persistent glow and pill roots", asyn
   assert.equal((recording.match(/rounded-full bg-current/g) || []).length, expectedBars);
 });
 
-test("one Signal glow serves both identities: blue processing, purple agent", async () => {
+test("the retry ring breathes in blue while new precision dictations use green", async () => {
   const styles = readDictationStyles();
   const agentThinking = await renderPill("thinking", false, "right", { agentMode: true });
   // Listening must not glow in either identity: a glow before any transcript
   // exists reads as work already in flight.
   const agentListening = await renderPill("recording", false, "right", { agentMode: true });
+  const preciseThinking = await renderPill("thinking", false, "right", { precisionMode: true });
+  const retryThinking = await renderPill("thinking", false, "right", { retryMode: true });
+  const normalThinking = await renderPill("thinking", false);
 
   assert.match(styles, /\.processing-signal-glow\s*\{/);
   assert.match(styles, /:root:not\(\.dark\) \.processing-signal-glow\s*\{/);
@@ -72,6 +75,14 @@ test("one Signal glow serves both identities: blue processing, purple agent", as
     /class="processing-signal-glow" data-active="true" data-agent="true"/
   );
   assert.doesNotMatch(agentListening, /data-active/);
+  assert.match(preciseThinking, /class="processing-signal-glow" data-active="true" data-precision="true"/);
+  assert.match(retryThinking, /class="processing-signal-glow" data-active="true" data-retry="true"/);
+  assert.doesNotMatch(retryThinking, /data-precision/);
+  assert.doesNotMatch(normalThinking, /data-precision/);
+  assert.match(styles, /\.processing-signal-glow\[data-precision="true"\]\s*\{[^}]*--signal-core:\s*#0d9662/);
+  assert.match(styles, /\.processing-signal-glow\[data-retry="true"\]\s*\{[^}]*--signal-core:\s*#2563eb/);
+  assert.match(styles, /\[data-active="true"\]\[data-retry="true"\]\s*\{[^}]*animation:\s*none/);
+  assert.match(styles, /\[data-active="true"\]\[data-retry="true"\] \.processing-signal-ring\s*\{[^}]*animation:\s*processing-retry-breathe/);
 });
 
 test("the pill renders exactly the footprints the native window ladder is sized around", async () => {

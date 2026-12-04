@@ -36,10 +36,18 @@ function ensureDir(dirPath) {
 }
 
 // Check if binary exists and is up-to-date
+function supportsWhisperAshShortcuts() {
+  if (!fs.existsSync(outputBinary)) return false;
+  const result = spawnSync(outputBinary, ["--whisperash-shortcuts-version"], {
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  return result.status === 0 && result.stdout.trim() === "1";
+}
+
 function isBinaryUpToDate() {
-  if (!fs.existsSync(outputBinary)) {
-    return false;
-  }
+  if (!supportsWhisperAshShortcuts()) return false;
 
   // If source doesn't exist, can't check if rebuild needed - assume binary is good
   if (!fs.existsSync(cSource)) {
@@ -70,7 +78,7 @@ async function tryDownload() {
     cwd: projectRoot,
   });
 
-  if (result.status === 0 && fs.existsSync(outputBinary)) {
+  if (result.status === 0 && supportsWhisperAshShortcuts()) {
     log("Successfully downloaded prebuilt binary");
     return true;
   }
@@ -128,6 +136,14 @@ function tryCompile() {
     },
   ];
 
+  compilers.push({
+    name: "Zig",
+    check: { command: "zig", args: ["version"] },
+    useShell: false,
+    command: "zig",
+    args: ["cc", "-O2", "-target", "x86_64-windows-gnu", cSource, "-o", outputBinary, "-luser32"],
+  });
+
   for (const compiler of compilers) {
     log(`Trying ${compiler.name}...`);
 
@@ -160,7 +176,7 @@ function tryCompile() {
       });
     }
 
-    if (result.status === 0 && fs.existsSync(outputBinary)) {
+    if (result.status === 0 && supportsWhisperAshShortcuts()) {
       log(`Successfully built with ${compiler.name}`);
       return true;
     }
@@ -190,15 +206,10 @@ async function main() {
     return;
   }
 
-  // Neither worked - warn but don't fail
-  console.warn("[windows-key-listener] Could not obtain Windows key listener binary.");
-  console.warn("[windows-key-listener] Push-to-Talk on Windows will use fallback mode.");
-  console.warn(
-    "[windows-key-listener] To compile locally, install Visual Studio Build Tools or MinGW-w64."
-  );
+  throw new Error("A Windows key listener with WhisperAsh shortcuts is required. Build it with Visual Studio Build Tools, MinGW-w64, or Zig.");
 }
 
 main().catch((error) => {
   console.error("[windows-key-listener] Unexpected error:", error);
-  // Don't fail the build
+  process.exitCode = 1;
 });

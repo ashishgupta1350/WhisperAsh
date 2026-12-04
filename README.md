@@ -16,7 +16,13 @@
    Forgot your password? Click **Forgot password?**: the WhisperAsh admin sends you a temporary one.
 4. **Dictate:** click in any text box, **tap Right Ctrl**, speak, and tap Right Ctrl again (or hold Right Ctrl
    while speaking, then release). The cleaned text is pasted at the cursor.
-5. **Optional, your own keys (no word limit):** **Settings → Profile → Speech engine → My own keys**, then a
+5. **Precision shortcuts on Windows:** **Right Alt+M** re-transcribes retained dictation audio
+   and shows a gently pulsing blue ring. **Right Alt+,** starts a new recording and shows a green ring
+   during processing after the second press. Both use Gemini 4 Live with your configured
+   Gemini key, or Gemini 3.6 Flash through the WhisperAsh account. GPT-OSS 120B cleans up
+   the result when available. WhisperAsh copies the result and pastes it when auto-paste is
+   enabled and the original window stays in front.
+6. **Optional, your own keys (no word limit):** **Settings → Profile → Speech engine → My own keys**, then a
    free Groq key from <https://console.groq.com> (API Keys, starts with `gsk_`) in **Settings → Speech to
    Text → API Key**, and optionally a free Gemini key from <https://aistudio.google.com/apikey> in
    **Settings → Profile → Backup engine (Gemini)**.

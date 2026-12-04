@@ -30,6 +30,9 @@ export default class FakeAudioManager {
   shouldUseStreaming() {
     return false;
   }
+  safePaste(text, options) {
+    return window.electronAPI.pasteText(text, options);
+  }
   cleanup() {}
 }
 `;
@@ -73,6 +76,7 @@ async function mountCompletionHarness(
     settings,
     writeClipboard = async () => ({ success: true }),
     replaceSelectedText = async () => ({ success: true }),
+    pasteText = async () => ({ success: true, pasted: true }),
     saveTranscription = async () => true,
   }
 ) {
@@ -122,6 +126,7 @@ async function mountCompletionHarness(
           return writeClipboard(text);
         },
         replaceSelectedText,
+        pasteText,
       },
     },
   });
@@ -353,4 +358,22 @@ test("the Insights timestamp rides along on the persistence call", async (t) => 
       },
     ],
   ]);
+});
+
+
+test("precise dictation keeps the text on the clipboard when focus changes before auto-paste", async (t) => {
+  const requests = [];
+  const { complete, bridgeWrites } = await mountCompletionHarness(t, {
+    settings: { autoPasteEnabled: true, keepTranscriptionInClipboard: false },
+    pasteText: async (text, options) => {
+      requests.push({ text, options });
+      return { success: true, pasted: false, reason: "target-changed" };
+    },
+  });
+  await complete({ success: true, source: "gemini", preciseDictation: true, text: "Search text" });
+  assert.deepEqual(bridgeWrites, ["Search text"]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].text, "Search text");
+  assert.equal(requests[0].options.requireOriginalForeground, true);
+  assert.equal(requests[0].options.restoreClipboard, false);
 });

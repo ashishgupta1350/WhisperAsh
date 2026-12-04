@@ -197,6 +197,12 @@ import { shouldDisplayDictationPreview } from "../utils/transcriptionPreview";
 import { getAccountToken, getGroqBase, whisperAshAccountActive } from "../utils/whisperashEngine";
 import { isSilenceHallucination } from "../utils/whisperashSilence";
 import {
+  cleanupWhisperAshDictation,
+  requestPreciseTranscript,
+  retranscribeDictationEntry,
+  transcribePreciseRecording,
+} from "../utils/whisperashRetranscribe";
+import {
   buildSelectionEditSystemPrompt,
   buildSelectionEditUserPrompt,
   buildLocalSelectionEditSystemPrompt,
@@ -1631,7 +1637,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   }
 
   async startRecording(forceDefaultMic = false) {
-    this._prewarmGroqConnection();
+    if (!this.preciseDictationRequested) this._prewarmGroqConnection();
     let prepared = null;
     let preparedAdopted = false;
     let freshTap = null;
@@ -1771,7 +1777,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       // Online models stream+commit during capture, so PCM runs even with preview off.
       const streamingCommit = useLocalWhisper && isNvidia && isOnlineParakeetModel(parakeetModel);
       this._streamingCommitActive = false;
-      if (this._runsLocalPreview() && (showTranscriptionPreview || streamingCommit)) {
+      if (!this.preciseDictationRequested && this._runsLocalPreview() && (showTranscriptionPreview || streamingCommit)) {
         try {
           this._previewAudioContext = new AudioContext({ sampleRate: 16000 });
           this._previewSource = this._previewAudioContext.createMediaStreamSource(micStream);
@@ -1993,6 +1999,17 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       blobSize: audioBlob.size,
       receivedAudioData: this._receivedAudioData,
     });
+    // Retain the current take until it reaches History. Whisper can return no
+    // text even when the microphone captured usable audio for a Gemini retry.
+    if (window.whisperash?.transcribePrecise && !this.voiceAgentRequested && !this.translationRequested) {
+      const { dataRetentionEnabled, audioRetentionDays } = getEffectiveRetentionPreferences();
+      this.lastWhisperAshRecording = {
+        audio: dataRetentionEnabled && audioRetentionDays > 0 && recordingCheck.usable ? audioBlob : null,
+        occurredAt: analyticsOccurredAt,
+        id: null,
+      };
+      processingPipeline.whisperAshRecording = this.lastWhisperAshRecording;
+    }
     if (!recordingCheck.usable) {
       logger.info(
         "Dropping degenerate recording before transcription",
@@ -2026,6 +2043,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         ...(previewStop?.streamed ? { streamedText: previewStop.text } : {}),
         ...(isTranscriptionPolicyRefusal(previewStop) ? { localPolicyRefusal: previewStop } : {}),
         ...(rawWav ? { rawWav } : {}),
+        ...(this.preciseDictationRequested ? { preciseDictation: true } : {}),
       },
       processingPipeline
     );
@@ -2374,7 +2392,8 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     const whisperAshGroq = !settings.useLocalWhisper && settings.cloudTranscriptionProvider === "groq";
     if (
       speechGateDecision.skip &&
-      (speechGateDecision.reason === "silence" || shouldUseStrongLocalWhisperGate || whisperAshGroq)
+      (speechGateDecision.reason === "silence" ||
+        (!metadata.preciseDictation && (shouldUseStrongLocalWhisperGate || whisperAshGroq)))
     ) {
       logger.info(
         "Speech gate skipped transcription",
@@ -2418,7 +2437,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       // the administrator allows it. Error resolutions fail closed inside
       // processWithOpenAIAPI with their own code.
       const managedTranscription = getManagedTranscriptionResolution();
-      if (managedTranscription) {
+      if (metadata.preciseDictation) {
+        if (managedTranscription) throw new Error("Precise dictation is unavailable with managed transcription.");
+        const outcome = await transcribePreciseRecording(audioBlob, metadata.analyticsOccurredAt, () => !wasCancelled());
+        activeModel = outcome.model;
+        result = {
+          success: true,
+          text: outcome.text,
+          rawText: outcome.rawText,
+          source: "gemini",
+          preciseDictation: true,
+          preciseCleanupError: outcome.cleanupError,
+        };
+      } else if (managedTranscription) {
         activeModel =
           managedTranscription.kind === "managed" ? managedTranscription.deployment : null;
         result = await this.processWithOpenAIAPI(audioBlob, metadata, wasCancelled);
@@ -2577,11 +2608,82 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     } finally {
       const shouldNotifyNoAudio =
         !wasCancelled() && noAudioDetected && this._activeProcessingPipeline === pipeline;
+      if (pipeline.whisperAshRecording) pipeline.whisperAshRecording.persistence = pipeline.resultHandled;
       this._settleProcessingPipeline(pipeline);
       // Every provider reports genuine silence through this one post-processing
       // outcome. The pill can now leave thinking before the error surface takes
       // ownership, instead of receiving an IPC event mid-pipeline.
       if (shouldNotifyNoAudio) this.onNoAudio?.();
+    }
+  }
+
+  async retryLatestWhisperAshDictation(deliver) {
+    const bridge = window.whisperash;
+    if (!bridge?.retranscribeDictation || this.isRecording || this.isProcessing) return;
+    const pipeline = this._startProcessingPipeline();
+    const shouldContinue = () => !this._shouldAbandonProcessingPipeline(pipeline);
+    const requestedAt = new Date().toISOString();
+    this.setVoiceAgentRequested(false);
+    this.setTranslationRequested(false);
+    this.isProcessing = true;
+    this.onStateChange?.({ isRecording: false, isProcessing: true });
+    try {
+      const { dataRetentionEnabled, audioRetentionDays } = getEffectiveRetentionPreferences();
+      if (!dataRetentionEnabled || audioRetentionDays <= 0) {
+        throw new Error("Turn on audio history to re-transcribe past dictations.");
+      }
+      const recording = this.lastWhisperAshRecording;
+      await recording?.persistence;
+      if (!shouldContinue()) return;
+      const entry = recording
+        ? recording.id && (await window.electronAPI.getTranscriptionById(recording.id))
+        : (await window.electronAPI.getTranscriptions(1, {
+            includeDiscarded: true,
+            localDictationAudio: true,
+          }))[0];
+      if (entry?.deleted_at || (recording?.id && !entry) || (!entry && !recording?.audio)) {
+        throw new Error("No audio is available for the last dictation.");
+      }
+      if (!shouldContinue()) return;
+      if (recording && await window.electronAPI.accountChangedSince?.(recording.occurredAt)) {
+        throw new Error("The last dictation belongs to a different WhisperAsh account.");
+      }
+      if (!shouldContinue()) return;
+
+      let outcome;
+      if (entry) {
+        outcome = await retranscribeDictationEntry(entry, {
+          transcribe: (id) => recording?.audio
+            ? requestPreciseTranscript(recording.audio, recording.occurredAt, shouldContinue)
+            : bridge.retranscribeDictation(id),
+          cleanup: cleanupWhisperAshDictation,
+          save: async (id, text, rawText, status) => {
+            if (!shouldContinue() || await window.electronAPI.accountChangedSince?.(requestedAt)) {
+              return { success: false };
+            }
+            if (!shouldContinue()) return { success: false };
+            return window.electronAPI.updateTranscriptionText(id, text, rawText, status);
+          },
+          shouldContinue,
+          storage: window.localStorage,
+        });
+      } else {
+        outcome = await transcribePreciseRecording(recording.audio, recording.occurredAt, shouldContinue);
+        if (!shouldContinue() || await window.electronAPI.accountChangedSince?.(requestedAt)) return;
+        if (!shouldContinue()) return;
+        this.lastAudioBlob = recording.audio;
+        this.lastAudioMetadata = { provider: "gemini", model: outcome.model };
+        const saved = await this.saveTranscription(outcome.text, outcome.rawText, {
+          analyticsOccurredAt: recording.occurredAt,
+        });
+        if (!saved) throw new Error("Couldn't save the new text.");
+      }
+      if (!shouldContinue() || await window.electronAPI.accountChangedSince?.(requestedAt)) return;
+      if (shouldContinue()) await deliver(outcome, entry?.id ?? null, shouldContinue);
+    } catch (error) {
+      if (shouldContinue()) throw error;
+    } finally {
+      this._settleProcessingPipeline(pipeline);
     }
   }
 
@@ -5148,14 +5250,18 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
 
       // Save audio if we have a captured blob and the transcription was saved successfully
       if (result?.id && this.lastAudioBlob) {
+        const retryRecording = this.lastWhisperAshRecording?.audio === this.lastAudioBlob
+          ? this.lastWhisperAshRecording : null;
+        if (retryRecording) retryRecording.id = result.id;
         if (audioRetentionDays > 0) {
           try {
             const arrayBuffer = await this.lastAudioBlob.arrayBuffer();
-            await window.electronAPI.saveTranscriptionAudio(
+            const savedAudio = await window.electronAPI.saveTranscriptionAudio(
               result.id,
               arrayBuffer,
               this.lastAudioMetadata
             );
+            if (savedAudio?.success && retryRecording) retryRecording.audio = null;
           } catch (audioErr) {
             // Non-blocking: transcription is saved even if audio save fails
             logger.warn("Failed to save transcription audio", { error: audioErr.message }, "audio");
@@ -5205,17 +5311,21 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       );
 
       if (result?.id && this.lastAudioBlob) {
+        const retryRecording = this.lastWhisperAshRecording?.audio === this.lastAudioBlob
+          ? this.lastWhisperAshRecording : null;
+        if (retryRecording) retryRecording.id = result.id;
         if (audioRetentionDays > 0) {
           try {
             const durationMs = metadata?.durationSeconds
               ? Math.round(metadata.durationSeconds * 1000)
               : null;
             const arrayBuffer = await this.lastAudioBlob.arrayBuffer();
-            await window.electronAPI.saveTranscriptionAudio(result.id, arrayBuffer, {
+            const savedAudio = await window.electronAPI.saveTranscriptionAudio(result.id, arrayBuffer, {
               durationMs,
               provider: null,
               model: null,
             });
+            if (savedAudio?.success && retryRecording) retryRecording.audio = null;
           } catch (audioErr) {
             logger.warn(
               "Failed to save audio for failed transcription",

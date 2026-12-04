@@ -1078,6 +1078,24 @@ class WindowManager {
     return shouldIgnoreDictationHotkey(this._dictationLifecycleState);
   }
 
+  sendWhisperAshShortcut(action) {
+    if (
+      this._onboardingActive ||
+      this._shouldBlockDictationInput() ||
+      this.hotkeyManager.isInListeningMode() ||
+      this.isDictationProcessing() ||
+      (action === "retry" && this.isDictationActive()) ||
+      !this.mainWindow || this.mainWindow.isDestroyed()
+    ) return;
+
+    if (!this.isDictationActive()) {
+      void this.selectionManager?.captureTarget?.({ force: true });
+      this.showDictationPanel({ reposition: true });
+      if (action === "precise") this.sendPrepareDictation();
+    }
+    this.mainWindow.webContents.send("whisperash-dictation-shortcut", action);
+  }
+
   sendToggleDictation() {
     this._sendDictationToggle("toggle-dictation", "dictation");
   }

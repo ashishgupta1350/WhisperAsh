@@ -4006,7 +4006,7 @@ class IPCHandlers {
       }
 
       // A raw paste lands exactly as given: no smart space, and no AutoLearn watching edits.
-      const { raw, ...pasteOptions } = options ?? {};
+      const { raw, requireOriginalForeground, ...pasteOptions } = options ?? {};
 
       const mainWindow = this.windowManager?.mainWindow;
       const targetPid = this.textEditMonitor?.lastTargetPid || null;
@@ -4057,6 +4057,11 @@ class IPCHandlers {
         })
           ? winTarget.id
           : null;
+
+      if (requireOriginalForeground && process.platform === "win32" &&
+          (!targetWindow || !(await this.selectionManager?.isWinTargetForeground(winTarget)))) {
+        return { success: true, pasted: false, reason: "target-changed" };
+      }
 
       let pasteResult;
       try {
@@ -11638,13 +11643,18 @@ class IPCHandlers {
       return { success: true, streamed, text: streamedText };
     });
 
-    ipcMain.handle("update-transcription-text", async (_event, id, text, rawText) => {
+    ipcMain.handle("update-transcription-text", async (_event, id, text, rawText, status) => {
       try {
-        if (!this.databaseManager.getTranscriptionById(id)) {
+        const entry = this.databaseManager.getTranscriptionById(id);
+        if (!entry || entry.deleted_at) {
           return { success: false, error: "Transcription not found" };
         }
-        this.databaseManager.updateTranscriptionText(id, text, rawText);
+        if (status && !["completed", "failed", "discarded"].includes(status.status)) {
+          return { success: false, error: "Invalid transcription status" };
+        }
+        this.databaseManager.updateTranscriptionText(id, text, rawText, status);
         const updated = this.databaseManager.getTranscriptionById(id);
+        if (updated) broadcastToWindows("transcription-updated", updated);
         return { success: true, transcription: updated };
       } catch (error) {
         debugLogger.error(

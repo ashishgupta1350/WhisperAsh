@@ -17,9 +17,11 @@ import { isManagedOrukeetStream } from "../helpers/transcriptionFallback";
 import {
   effectiveLocalHistoryEnabled,
   isAgentAllowed,
+  isAudioFeatureAllowed,
   isLocalChoiceRefusal,
   isScreenContextAllowed,
   isTranscriptionContextAllowed,
+  isTranscriptionSelectionAllowed,
   transcriptionChoiceRefusal,
 } from "../stores/policyRules";
 import { isManagedTranscriptionActive } from "../services/managedTranscription";
@@ -32,6 +34,12 @@ import {
 import { canStartDictation } from "../utils/dictationReadiness";
 import { waitForVisualFrames } from "../utils/visualFrame";
 import { recordCleanupFailure } from "../stores/cleanupFailureStore";
+import { undoRetranscribe } from "../utils/whisperashRetranscribe";
+
+const canUsePreciseDictation = (policy) =>
+  !isManagedTranscriptionActive() &&
+  isAudioFeatureAllowed(policy, "dictation") &&
+  isTranscriptionSelectionAllowed(policy, { mode: "providers", provider: "gemini" });
 
 // Maps a failed selection-replacement code to its `selectionEditing.*` toast
 // detail key; unlisted codes fall back to the generic "unavailable" message.
@@ -61,6 +69,9 @@ export const useAudioRecording = (toast, options = {}) => {
   // while a paste is still waiting.
   const [isPasting, setIsPasting] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isWhisperAshRetrying, setIsWhisperAshRetrying] = useState(false);
+  const [isPreciseDictation, setIsPreciseDictation] = useState(false);
+  const retryLockRef = useRef(false);
   const [isAssistantVoice, setIsAssistantVoice] = useState(false);
   const [isPreparing, setIsPreparing] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -178,9 +189,9 @@ export const useAudioRecording = (toast, options = {}) => {
   );
 
   const performStartRecording = useCallback(
-    async ({ voiceAgentRequested = false, translationRequested = false } = {}) => {
-      if (startLockRef.current) return false;
-      lastStartOptionsRef.current = { voiceAgentRequested, translationRequested };
+    async ({ voiceAgentRequested = false, translationRequested = false, preciseDictation = false } = {}) => {
+      if (startLockRef.current || audioManagerRef.current?.getState().isProcessing) return false;
+      lastStartOptionsRef.current = { voiceAgentRequested, translationRequested, preciseDictation };
       startLockRef.current = true;
       stopRequestedDuringStartRef.current = false;
       pushForceStoppedRef.current = false;
@@ -190,7 +201,12 @@ export const useAudioRecording = (toast, options = {}) => {
       try {
         if (!manager || agentRecordingRef.current) return false;
         const policyState = usePolicyStore.getState();
+        if (preciseDictation && !canUsePreciseDictation(policyState)) {
+          toast({ title: t("common.managedByOrg"), variant: "default" });
+          return false;
+        }
         if (
+          !preciseDictation &&
           !isManagedTranscriptionActive() &&
           !isTranscriptionContextAllowed(policyState, getSettings(), "dictation")
         ) {
@@ -247,6 +263,8 @@ export const useAudioRecording = (toast, options = {}) => {
         demoKindRef.current = getOnboardingDemoKind(voiceAgentRequested);
         audioManagerRef.current.setVoiceAgentRequested(voiceAgentRequested);
         audioManagerRef.current.setTranslationRequested(translationRequested);
+        manager.preciseDictationRequested = preciseDictation;
+        setIsPreciseDictation(preciseDictation);
         if (voiceAgentRequested) {
           logger.info(
             "Voice agent recording start",
@@ -301,7 +319,7 @@ export const useAudioRecording = (toast, options = {}) => {
         }
         if (!current()) return false;
 
-        const usesStreaming = manager.shouldUseStreaming();
+        const usesStreaming = !preciseDictation && manager.shouldUseStreaming();
         const managedOrukeet =
           usesStreaming &&
           isManagedOrukeetStream({
@@ -636,6 +654,7 @@ export const useAudioRecording = (toast, options = {}) => {
         wasRecordingRef.current = isRecording;
         setIsRecording(isRecording);
         setIsProcessing(isProcessing);
+        if (!isProcessing) setIsWhisperAshRetrying(false);
         setIsStreaming(isStreaming ?? false);
         if (isRecording) setIsPreparing(false);
         if (!startLockRef.current && !isPreparing) setIsPreparing(false);
@@ -902,10 +921,13 @@ export const useAudioRecording = (toast, options = {}) => {
             }
           };
 
+          const preciseDictation = result.preciseDictation === true;
           const pasteOptions = {
-            restoreClipboard: !keepTranscriptionInClipboard,
+            restoreClipboard: !keepTranscriptionInClipboard && !preciseDictation,
             allowClipboardFallback: isAccessibilitySkipped(),
+            ...(preciseDictation ? { raw: true, requireOriginalForeground: true } : {}),
           };
+          if (preciseDictation) await keepInClipboard("precise-dictation");
 
           const whilePasting = async (attempt) => {
             pastesInFlightRef.current += 1;
@@ -1088,8 +1110,12 @@ export const useAudioRecording = (toast, options = {}) => {
               window.electronAPI?.hideDictationPreview?.();
             }
             pasted = pasteSucceeded;
-          } else if (keepTranscriptionInClipboard && !result.assistantConversation) {
+          } else if (keepTranscriptionInClipboard && !preciseDictation && !result.assistantConversation) {
             await keepInClipboard("clipboard-only");
+          }
+
+          if (preciseDictation && result.preciseCleanupError) {
+            toast({ title: "Used Gemini’s transcript because cleanup failed", variant: "default" });
           }
 
           // Cleanup can be missing or can fail whether or not the paste landed
@@ -1169,6 +1195,7 @@ export const useAudioRecording = (toast, options = {}) => {
     const handleToggle = async ({
       voiceAgentRequested = false,
       translationRequested = false,
+      preciseDictation = false,
     } = {}) => {
       if (!audioManagerRef.current) return;
       const currentState = audioManagerRef.current.getState();
@@ -1176,9 +1203,9 @@ export const useAudioRecording = (toast, options = {}) => {
       // A start still awaiting the mic open leaves isRecording false, so without
       // the lock check this toggle-off would take the start branch and be lost.
       if (startLockRef.current || currentState.isRecording) {
-        await performStopRecording();
+        if (!preciseDictation || lastStartOptionsRef.current.preciseDictation) await performStopRecording();
       } else if (canStartDictation(currentState)) {
-        await performStartRecording({ voiceAgentRequested, translationRequested });
+        await performStartRecording({ voiceAgentRequested, translationRequested, preciseDictation });
       }
     };
 
@@ -1203,6 +1230,64 @@ export const useAudioRecording = (toast, options = {}) => {
     const disposeTranslationToggle = window.electronAPI.onToggleTranslation?.(() => {
       handleToggle({ translationRequested: true });
       onToggle?.();
+    });
+
+    const handleWhisperAshShortcut = async (action) => {
+      if (action === "precise") {
+        onToggle?.();
+        await handleToggle({ preciseDictation: true });
+        return;
+      }
+      const manager = audioManagerRef.current;
+      if (action !== "retry" || !manager || retryLockRef.current || startLockRef.current ||
+          stopLockRef.current || pastesInFlightRef.current || !canStartDictation(manager.getState())) return;
+      if (!canUsePreciseDictation(usePolicyStore.getState())) {
+        toast({ title: t("common.managedByOrg"), variant: "default" });
+        return;
+      }
+      retryLockRef.current = true;
+      const attempt = reserveRecording();
+      try {
+        if (!(await attempt.admission)) return;
+        onToggle?.();
+        dismissDictationError?.();
+        setIsWhisperAshRetrying(true);
+        await manager.retryLatestWhisperAshDictation(async (outcome, id, shouldContinue) => {
+          const { text, cleanupError } = outcome;
+          const copy = await window.electronAPI.writeClipboard(text);
+          if (copy?.success === false) throw new Error("Couldn’t copy the text to the clipboard.");
+          if (!shouldContinue()) return;
+          const result = getSettings().autoPasteEnabled
+            ? await manager.safePaste(text, { raw: true, restoreClipboard: false, requireOriginalForeground: true })
+            : { pasted: false };
+          toast({
+            title: result.pasted ? "Re-transcribed, copied and pasted" : "Re-transcribed and copied",
+            ...(cleanupError ? { description: "Cleanup failed. This is Gemini’s transcript." } : {}),
+            ...(id ? {
+              actions: [{
+                label: "Undo history edit",
+                onClick: () => void undoRetranscribe(id, {
+                  storage: window.localStorage,
+                  save: (row, text, rawText, status) => window.electronAPI.updateTranscriptionText(row, text, rawText, status),
+                }),
+              }],
+            } : {}),
+          });
+        });
+      } catch (error) {
+        showDictationError({ title: "Re-transcribe failed", description: error.message });
+      } finally {
+        retryLockRef.current = false;
+        setIsWhisperAshRetrying(false);
+        reportManagerLifecycle(manager, attempt);
+      }
+    };
+
+    const disposeWhisperAshShortcut = window.electronAPI.onWhisperAshDictationShortcut?.((action) => {
+      void handleWhisperAshShortcut(action);
+    });
+    const disposeHistoryCleared = window.electronAPI.onTranscriptionsCleared?.(() => {
+      if (audioManagerRef.current) audioManagerRef.current.lastWhisperAshRecording = null;
     });
 
     const disposeStart = window.electronAPI.onStartDictation?.(() => {
@@ -1272,6 +1357,8 @@ export const useAudioRecording = (toast, options = {}) => {
       if (recordingAttemptRef.current) recordingAttemptRef.current.abandoned = true;
       unsubscribePolicy();
       disposeToggle?.();
+      disposeWhisperAshShortcut?.();
+      disposeHistoryCleared?.();
       disposeVoiceAgentToggle?.();
       disposeTranslationToggle?.();
       disposeStart?.();
@@ -1378,6 +1465,8 @@ export const useAudioRecording = (toast, options = {}) => {
     isProcessing: isProcessing || (isPasting && !isRecording),
     isStreaming,
     isAssistantVoice,
+    isWhisperAshRetrying,
+    isPreciseDictation,
     isPreparing,
     isStopping,
     micCaptureStatus,

@@ -24,6 +24,8 @@ interface VoicePillProps extends Omit<HTMLAttributes<HTMLDivElement>, "children"
   /** The cancel button's liquid skin owns the fused surface; go headless. */
   liquidFused?: boolean;
   agentMode?: boolean;
+  precisionMode?: boolean;
+  retryMode?: boolean;
   showExpandChevron?: boolean;
   isDragging?: boolean;
   horizontalDirection?: "left" | "right";
@@ -66,6 +68,8 @@ export const VoicePill = forwardRef<HTMLDivElement, VoicePillProps>(function Voi
     integratedWithPanel = false,
     liquidFused = false,
     agentMode = false,
+    precisionMode = false,
+    retryMode = false,
     showExpandChevron = false,
     isDragging = false,
     horizontalDirection = "right",
@@ -219,6 +223,8 @@ export const VoicePill = forwardRef<HTMLDivElement, VoicePillProps>(function Voi
         className="processing-signal-glow"
         data-active={showSignalGlow ? "true" : undefined}
         data-agent={agentMode || undefined}
+        data-precision={precisionMode || undefined}
+        data-retry={retryMode || undefined}
       >
         <span className="processing-signal-ring" />
       </span>

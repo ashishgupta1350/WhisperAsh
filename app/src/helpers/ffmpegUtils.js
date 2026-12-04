@@ -296,6 +296,22 @@ function isPcm16Mono16kWav(buffer) {
   );
 }
 
+function getPcm16Mono16kWavData(wavBuffer) {
+  if (!isPcm16Mono16kWav(wavBuffer)) {
+    throw new Error("Expected 16 kHz mono PCM audio.");
+  }
+  for (let offset = 12; offset + 8 <= wavBuffer.length;) {
+    const size = wavBuffer.readUInt32LE(offset + 4);
+    const end = offset + 8 + size;
+    if (end > wavBuffer.length) break;
+    if (wavBuffer.toString("ascii", offset, offset + 4) === "data") {
+      return wavBuffer.subarray(offset + 8, end - (size % 2));
+    }
+    offset = end + (size % 2);
+  }
+  throw new Error("The recording contains no PCM audio.");
+}
+
 function wavToFloat32Samples(wavBuffer) {
   if (!isWavFormat(wavBuffer)) {
     throw new Error("Buffer is not a valid WAV file");
@@ -553,6 +569,7 @@ module.exports = {
   isWavFormat,
   parseWavFormat,
   isPcm16Mono16kWav,
+  getPcm16Mono16kWavData,
   convertToWav,
   convertBufferToWav,
   convertToMp3,
