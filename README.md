@@ -1,5 +1,7 @@
 # WhisperAsh
 
+WhisperAsh is a Windows voice dictation app with support for Hindi, English, and Hinglish, plus searchable notes and meeting transcripts.
+
 ## Install (Windows 10/11, 64-bit)
 
 **Download:** [WhisperAsh-Setup.exe](https://github.com/ashishgupta1350/WhisperAsh/releases/latest/download/WhisperAsh-Setup.exe)
@@ -44,10 +46,21 @@ Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\WhisperAsh\Whispe
 * **Uninstall:** Windows Settings → Apps → Installed apps → WhisperAsh → Uninstall.
 * **What the agent can't do:** turning off Smart App Control (a Windows security setting) and signing in
   (or pasting a Groq key) must be done by the user. Never put a password or key in a command line or a file.
-* **Verify the download** (v1.1.1): SHA-256
-  `947AE4914921485ADD68E716A89B1AE83150DF10D5E1F9F94000D57305625449`, size 169,080,464 bytes, e.g.
-  `(Get-FileHash $setup -Algorithm SHA256).Hash`.
+* **Verify the download:** Compare `(Get-FileHash $setup -Algorithm SHA256).Hash` with the
+  SHA-256 listed in the [latest Windows release](https://github.com/ashishgupta1350/WhisperAsh/releases/latest).
 * **Build from source instead:** see "Run it on this PC" and "Install on a second PC" below.
+
+## Screenshots
+
+These screenshots use sample dictations, notes, meetings, and usage statistics from a demo profile.
+
+| Home | Notes |
+| --- | --- |
+| [![Home with example English and Hinglish dictations](docs/screenshots/home.png)](docs/screenshots/home.png) | [![Notes with a sample launch checklist](docs/screenshots/notes.png)](docs/screenshots/notes.png) |
+
+| Meetings | Usage |
+| --- | --- |
+| [![Meetings with a sample summary, transcript, and action items](docs/screenshots/meetings.png)](docs/screenshots/meetings.png) | [![Usage with sample dictation counts and speaking activity](docs/screenshots/usage.png)](docs/screenshots/usage.png) |
 
 ---
 
