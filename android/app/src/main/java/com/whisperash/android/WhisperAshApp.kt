@@ -74,6 +74,13 @@ class WhisperAshApp : Application() {
         if (useAccount()) accountTarget("/gemini")
         else secure.get(SecureStore.GEMINI_KEY)?.let { ApiTarget(GeminiClient.BASE, it, false, "${GeminiClient.BASE}/") }
 
+    /**
+     * The Gemini dictation engine (the default) needs the user's own Gemini key: the account gateway
+     * forwards Groq and the older Gemini model only. Null means dictate on Groq as before.
+     */
+    fun geminiEngineTarget(): ApiTarget? =
+        if (settings.dictationEngine != Settings.ENGINE_GEMINI || useAccount()) null else geminiTarget()
+
     /** Ready to dictate: signed in (account mode) or an own key saved. */
     fun canDictate(): Boolean = groqTarget() != null || geminiTarget() != null
 

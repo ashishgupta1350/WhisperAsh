@@ -226,6 +226,7 @@ export const SYNCED_SETTING_KEYS = [
   "agentName",
   "snippets",
   "customPrompts",
+  "whisperashDictationEngine",
 ] as const;
 
 function collect(): Record<string, string | null> {

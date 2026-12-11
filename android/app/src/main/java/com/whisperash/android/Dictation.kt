@@ -48,7 +48,18 @@ class DictationEngine(private val app: WhisperAshApp) {
             // ---- speech to text ----
             val sttStart = System.currentTimeMillis()
             var note: String? = null
-            val stt: SttResult = try {
+            // Gemini engine (the default, own Gemini key only): gemini-transcribe-1 first; any failure uses Groq below.
+            val geminiEngine = if (sttOverride == null) app.geminiEngineTarget() else null
+            val viaGemini: SttResult? = geminiEngine?.let { g ->
+                try {
+                    app.gemini.transcribe(rec.file, rec.mime, language, dictionary, GeminiClient.TRANSCRIBE_MODEL, "verbatim", g)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Gemini engine STT failed: ${e.message}; using Groq")
+                    note = "Gemini failed; Groq used"
+                    null
+                }
+            }
+            val stt: SttResult = viaGemini ?: try {
                 if (sttOverride == "gemini" || (app.groqTarget() == null && app.gemini.available() && s.geminiBackup)) {
                     app.gemini.transcribe(rec.file, rec.mime, language, dictionary)
                 } else {
@@ -93,11 +104,17 @@ class DictationEngine(private val app: WhisperAshApp) {
                 // addresses in code), matching the desktop's trimmed prompt.
                 val system = Prompts.buildCleanupSystemPrompt(s.agentName, language, pref, app.db.dictionary(), tone)
                 val maxTokens = (raw.length + 200).coerceIn(256, 4096)
-                val models = cleanupModelOverride?.let { listOf(it) } ?: listOf(s.cleanupModel, Settings.FALLBACK_CLEANUP_MODEL).distinct()
+                // Gemini engine: Gemini Flash-Lite first, then the Groq models as before.
+                val geminiClean = if (cleanupModelOverride == null) app.geminiEngineTarget() else null
+                val models = (listOfNotNull(geminiClean?.let { GeminiClient.CLEANUP_MODEL }) +
+                    (cleanupModelOverride?.let { listOf(it) } ?: listOf(s.cleanupModel, Settings.FALLBACK_CLEANUP_MODEL))).distinct()
+                // Groq usage is counted for the free-tier meters; Gemini calls are not Groq's.
+                fun chatWith(m: String, sys: String, user: String): CleanupResult =
+                    if (m == GeminiClient.CLEANUP_MODEL && geminiClean != null) app.gemini.chat(m, sys, user, maxTokens, geminiClean)
+                    else app.groq.chat(m, sys, user, maxTokens).also { r -> app.db.recordUsage("llm", 0.0, r.tokens, m) }
                 for (m in models) {
                     try {
-                        val r = app.groq.chat(m, system, Prompts.wrapTranscript(heard), maxTokens)
-                        app.db.recordUsage("llm", 0.0, r.tokens, m)
+                        val r = chatWith(m, system, Prompts.wrapTranscript(heard))
                         t.put("cleanup_tokens", r.tokens)
                         val cleaned = Prompts.tidyModelOutput(r.text)
                         val rawWords = raw.split(Regex("\\s+")).size
@@ -110,8 +127,7 @@ class DictationEngine(private val app: WhisperAshApp) {
                             Log.i(TAG, "Cleanup dropped words ${kept.gone.take(8)}; retrying")
                             t.put("retention_retry", kept.gone.take(8).joinToString(","))
                             text = try {
-                                val r2 = app.groq.chat(m, system, Prompts.retentionRetry(heard, kept.gone), maxTokens)
-                                app.db.recordUsage("llm", 0.0, r2.tokens, m)
+                                val r2 = chatWith(m, system, Prompts.retentionRetry(heard, kept.gone))
                                 t.put("cleanup_tokens", r.tokens + r2.tokens)
                                 val second = Prompts.fixSpokenEmails(Prompts.tidyModelOutput(r2.text))
                                 if (second.isNotBlank() && !Prompts.checkRetention(heard, second).flagged) second
@@ -132,8 +148,7 @@ class DictationEngine(private val app: WhisperAshApp) {
                 if (pref == "roman" && Prompts.hindiRulesApply(language) && Prompts.hasDevanagari(text)) {
                     val m = cleanupModel ?: s.cleanupModel
                     try {
-                        val r = app.groq.chat(m, Prompts.ROMAN_FIX_PROMPT, text, maxTokens)
-                        app.db.recordUsage("llm", 0.0, r.tokens, m)
+                        val r = chatWith(m, Prompts.ROMAN_FIX_PROMPT, text)
                         val fixed = Prompts.tidyModelOutput(r.text)
                         if (fixed.isNotBlank()) text = fixed
                         t.put("roman_fix", true)

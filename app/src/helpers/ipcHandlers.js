@@ -5852,7 +5852,7 @@ class IPCHandlers {
     // OpenAI-compatible multipart, so batch transcription is proxied through main.
     ipcMain.handle(
       "proxy-gemini-transcription",
-      serializeIpcError(async (event, { audioBuffer, model, language, keyterms }) => {
+      serializeIpcError(async (event, { audioBuffer, model, language, keyterms, mode }) => {
         // WhisperAsh account mode: through the WhisperAsh server with the session token.
         const engine = global.whisperashEngineInfo?.();
         const viaAccount = !!(engine?.account && engine.token && engine.base);
@@ -5862,6 +5862,7 @@ class IPCHandlers {
           contentType: "audio/webm",
           language,
           keyterms,
+          mode,
           apiKey: viaAccount ? engine.token : this.environmentManager.getGeminiKey(),
           gateway: viaAccount ? { base: engine.base } : undefined,
         });

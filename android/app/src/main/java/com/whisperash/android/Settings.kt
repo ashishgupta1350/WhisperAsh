@@ -56,6 +56,9 @@ class Settings(context: Context) {
     val cleanupModel: String
         get() = s("cleanupModel")?.takeIf { it in GROQ_CLEANUP_MODELS } ?: DEFAULT_CLEANUP_MODEL
 
+    /** ENGINE_GEMINI (default: Gemini Transcribe 1 + Gemini cleanup) or ENGINE_GROQ (Fast). Synced with the PC. */
+    val dictationEngine: String get() = if (s(DICTATION_ENGINE_KEY) == ENGINE_GROQ) ENGINE_GROQ else ENGINE_GEMINI
+
     val useCleanup: Boolean get() = s("useCleanupModel") != "false"
     val toneEnabled: Boolean get() = s("toneStyleEnabled") == "true"
     val agentName: String get() = s("agentName")?.takeIf { it.isNotBlank() } ?: "Assistant"
@@ -168,6 +171,10 @@ class Settings(context: Context) {
         const val DEFAULT_SERVER = "https://whisperash-sync.whisperash-ashish.workers.dev"
         const val ENGINE_ACCOUNT = "account"
         const val ENGINE_OWN = "own"
+        /** Same key and values as the desktop (app/src/utils/whisperashDictationEngine.ts). */
+        const val DICTATION_ENGINE_KEY = "whisperashDictationEngine"
+        const val ENGINE_GEMINI = "gemini"
+        const val ENGINE_GROQ = "groq"
         const val DEFAULT_STT_MODEL = "whisper-large-v3"
         const val PRECISE_MODEL = "openai/gpt-oss-120b"
         const val FASTER_MODEL = "qwen/qwen3.8-27b"

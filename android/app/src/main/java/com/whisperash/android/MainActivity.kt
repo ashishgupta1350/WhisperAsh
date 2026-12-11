@@ -473,6 +473,22 @@ class MainActivity : ComponentActivity() {
                 if (s.setupDismissed && incomplete) ListRow("Setup checklist", "A few steps are not done yet", Ic.listChecks, Tone.Wait, divider = false, onClick = reopenSetup)
             }
 
+            SectionTitle("Dictation engine")
+            GlassCard {
+                Segmented(listOf(Settings.ENGINE_GEMINI to "Gemini", Settings.ENGINE_GROQ to "Fast (Groq)"), s.dictationEngine,
+                    { s.setSynced(Settings.DICTATION_ENGINE_KEY, it); r++ })
+                val geminiKey = remember(v) { app.secure.has(SecureStore.GEMINI_KEY) }
+                Meta(
+                    when {
+                        app.useAccount() -> "Your WhisperAsh account runs on Groq. To use Gemini, choose My own keys below and add your Gemini key."
+                        s.dictationEngine == Settings.ENGINE_GROQ -> "Fast: Groq Whisper and Groq cleanup, about 1 s."
+                        !geminiKey -> "Gemini: add your Gemini key below. Until then dictation uses Groq."
+                        else -> "Gemini Transcribe 1 with your words, then Gemini 3.5 Flash-Lite cleanup. Most accurate, about 2–3 s. If Gemini fails, Groq takes over."
+                    } + " Synced with your PC.",
+                    Modifier.padding(top = 8.dp),
+                )
+            }
+
             SectionTitle("Speech engine")
             GlassCard {
                 val account = app.useAccount()
@@ -485,7 +501,7 @@ class MainActivity : ComponentActivity() {
                     Meta("Your keys are stored encrypted on this phone and never leave it. No WhisperAsh word limit; the providers' own free limits apply.")
                     Spacer(Modifier.height(10.dp))
                     KeyField("Groq API key", SecureStore.GROQ_KEY, "Free key: console.groq.com → API Keys. Used for Whisper and cleanup.") { r++ }
-                    KeyField("Gemini API key (optional backup)", SecureStore.GEMINI_KEY, null) { r++ }
+                    KeyField("Gemini API key", SecureStore.GEMINI_KEY, "Free key: aistudio.google.com/apikey. Used by the Gemini engine and as the backup when Groq fails.") { r++ }
                     KeyField("Deepgram key", SecureStore.DEEPGRAM_KEY, "Optional, for meetings: Gemini transcribes them first, then Deepgram, then Groq. A key saved here is used for meetings even when you dictate with the WhisperAsh account.") { r++ }
                     val u = remember(v) { usageSummary(app.db) }
                     Meta("Groq free tier left today: about %,d words · %,d this month (this phone only).".format(u.leftToday, u.leftMonth), Modifier.padding(top = 4.dp))

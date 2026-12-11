@@ -23,8 +23,22 @@ const TONE_RULES: Record<DictationTone, string> = {
     "upbeat and enthusiastic. Use standard capitalization and warm, energetic wording, and end positive or friendly sentences with an exclamation mark, without overdoing it. Use commas or periods, never semicolons or em dashes, and no emoji.",
 };
 
-const toneInstruction = (tone: DictationTone) =>
-  `Apply this tone: ${TONE_RULES[tone]} Restyle only; do not add or remove information.`;
+// WhisperAsh: dictation cleanup keeps the speaker's words, so there a tone only sets
+// capitalization and punctuation (as Wispr Flow's styles do). TONE_RULES above, which
+// reword, are for the chat's writing style only. WhisperAsh never uses Cloud cleanup,
+// so these no longer match openwhispr-api's sentences. Android keeps the same text
+// (android/.../Prompts.kt).
+const CLEANUP_TONE_RULES: Record<DictationTone, string> = {
+  formal: "standard capitalization and full punctuation, every sentence ending in a period or question mark.",
+  casual:
+    "standard capitalization and light punctuation, no semicolons or em dashes; a short message can drop its final period.",
+  very_casual:
+    "all lowercase and light punctuation: a question keeps its question mark, but drop the final period and never use em dashes.",
+  excited:
+    "standard capitalization, and positive or friendly sentences end with an exclamation mark, without overdoing it; no semicolons, em dashes or emoji.",
+};
+
+const toneInstruction = (tone: DictationTone) => `Style: ${CLEANUP_TONE_RULES[tone]}`;
 
 const APP_CATEGORY_INSTRUCTIONS: Partial<Record<ToneAppCategory, string>> = {
   personal: "The text is a personal chat message.",
@@ -34,7 +48,7 @@ const APP_CATEGORY_INSTRUCTIONS: Partial<Record<ToneAppCategory, string>> = {
 };
 
 const TONE_PRIORITY_INSTRUCTION =
-  "This tone overrides any instruction to keep the speaker's tone, voice, style, wording or formality, and it sets capitalization and punctuation; names, acronyms and dictionary terms keep their exact spelling and capitalization. It never changes meaning or intent. Every other cleanup rule still applies.";
+  "The style sets only capitalization and punctuation: it never changes, adds or removes words, and names, acronyms and dictionary terms keep their exact spelling and capitalization. Every other cleanup rule still applies.";
 
 // Appended last, after the language and dictionary suffixes, as the server does.
 export function appendToneStyleSuffix(prompt: string, toneStyle?: DictationToneStyle | null) {

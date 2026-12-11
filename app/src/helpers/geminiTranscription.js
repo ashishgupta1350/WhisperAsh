@@ -33,7 +33,7 @@ function extractText(data) {
 }
 
 async function transcribeWithGemini(
-  { audioBuffer, model, contentType, language, keyterms, apiKey, signal, gateway },
+  { audioBuffer, model, contentType, language, keyterms, apiKey, signal, gateway, mode },
   fetchImpl
 ) {
   if (!apiKey?.trim()) {
@@ -50,6 +50,10 @@ async function transcribeWithGemini(
   }
   if (keyterms && keyterms.length > 0) {
     transcriptionConfig.custom_vocabulary = keyterms;
+  }
+  // gemini-transcribe-1: "verbatim" keeps every word for the cleanup step; "smart" tidies on its own.
+  if (mode === "verbatim" || mode === "smart") {
+    transcriptionConfig.mode = mode;
   }
   const requestBody = {
     model: resolvedModel,

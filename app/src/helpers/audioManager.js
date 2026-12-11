@@ -197,6 +197,11 @@ import { shouldDisplayDictationPreview } from "../utils/transcriptionPreview";
 import { getAccountToken, getGroqBase, whisperAshAccountActive } from "../utils/whisperashEngine";
 import { isSilenceHallucination } from "../utils/whisperashSilence";
 import {
+  GEMINI_CLEANUP_MODEL,
+  GEMINI_TRANSCRIBE_MODEL,
+  getDictationEngine,
+} from "../utils/whisperashDictationEngine";
+import {
   cleanupWhisperAshDictation,
   requestPreciseTranscript,
   retranscribeDictationEntry,
@@ -2098,7 +2103,12 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     const audioSeconds = metadata?.durationSeconds ? Math.round(metadata.durationSeconds * 10) / 10 : null;
     const sttMs = result?.timings?.transcriptionProcessingDurationMs ?? null;
     const cleanupMs = result?.timings?.reasoningProcessingDurationMs ?? null;
-    const cloudGroq = !useLocalWhisper && settings.cloudTranscriptionProvider === "groq";
+    // WhisperAsh Gemini engine: which models actually ran (either step may have fallen back to Groq).
+    const geminiStt = !!this._waGeminiStt;
+    const cleanupModelUsed = this._waCleanupModel || settings.cleanupModel || "";
+    this._waGeminiStt = false;
+    this._waCleanupModel = null;
+    const cloudGroq = !useLocalWhisper && settings.cloudTranscriptionProvider === "groq" && !geminiStt;
     try {
       // Cleanup usage is recorded where the Groq call returns (ReasoningService),
       // with Groq's real token count, so skipped cleanups are never counted.
@@ -2122,8 +2132,8 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         const now = performance.now();
         const timing = {
           audioSeconds,
-          sttModel: activeModel || "",
-          cleanupModel: cleanupMs != null ? settings.cleanupModel || "" : "",
+          sttModel: geminiStt ? GEMINI_TRANSCRIBE_MODEL : activeModel || "",
+          cleanupModel: cleanupMs != null ? cleanupModelUsed : "",
           stopMs: stopAt ? Math.max(0, Math.round(pipelineStart - stopAt)) : null,
           uploadAndWhisperMs: sttMs,
           cleanupMs,
@@ -3179,6 +3189,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   }
 
   async processWithReasoningModel(text, model, agentName, config) {
+    // WhisperAsh Gemini engine: a failed Gemini cleanup runs once more on the Groq model.
+    if (config?.whisperAshFallback) {
+      const { whisperAshFallback, ...geminiConfig } = config;
+      try {
+        const result = await this.processWithReasoningModel(text, model, agentName, geminiConfig);
+        this._waCleanupModel = model;
+        return result;
+      } catch (error) {
+        if (error?.name === "AbortError" || error?.selectionEditFatal) throw error;
+        logger.warn("WhisperAsh: Gemini cleanup failed; using Groq", { error: error?.message }, "reasoning");
+        return await this.processWithReasoningModel(text, whisperAshFallback.model, agentName, whisperAshFallback.config);
+      }
+    }
     if (config?.requiresAgent) this.assertAgentAllowedByPolicy();
     logger.logReasoning("CALLING_REASONING_SERVICE", {
       model,
@@ -3244,6 +3267,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       if (
         !config?.requiresAgent &&
         getSettings().cleanupProvider === "groq" &&
+        config?.provider !== "gemini" &&
         model &&
         model !== fallbackModel &&
         error?.name !== "AbortError"
@@ -3837,11 +3861,25 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
           return translatedText;
         }
 
-        const targetModel = route.kind === "agent" ? route.model : cleanupModel;
-        const reasoningConfig =
+        let targetModel = route.kind === "agent" ? route.model : cleanupModel;
+        let reasoningConfig =
           route.kind === "cleanup"
             ? { ...route.config, toneStyle: await this.consumeToneStyle() }
             : route.config;
+        // WhisperAsh Gemini engine: cleanup on Gemini Flash-Lite, falling back to the Groq model.
+        this._waCleanupModel = null;
+        if (route.kind === "cleanup" && cleanupProvider === "groq" && (await this._whisperAshGeminiEngineReady())) {
+          reasoningConfig = {
+            ...reasoningConfig,
+            provider: "gemini",
+            reasoningEffort: undefined,
+            disableThinking: true,
+            // Direct Gemini keeps its own default temperature (see cleanupTemperature).
+            temperature: undefined,
+            whisperAshFallback: { model: targetModel, config: reasoningConfig },
+          };
+          targetModel = GEMINI_CLEANUP_MODEL;
+        }
 
         logger.logReasoning("SENDING_TO_REASONING", {
           preparedTextLength: normalizedText.length,
@@ -4330,6 +4368,30 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
           code: managedResolution.code,
           messageKey: managedResolution.messageKey,
         });
+      }
+
+      // WhisperAsh Gemini engine (the default): gemini-transcribe-1 first, before any Groq key is
+      // read, so a Gemini-only setup works. Any Gemini failure falls through to Groq below.
+      this._waGeminiStt = false;
+      if (
+        !managedResolution &&
+        provider === "groq" &&
+        !isSelfHostedTranscription(apiSettings) &&
+        !this.translationRequested &&
+        !this.voiceAgentRequested &&
+        (await this._whisperAshGeminiEngineReady())
+      ) {
+        const apiCallStart = performance.now();
+        const viaGemini = await this._whisperAshGeminiTranscribe(audioBlob, language, wasCancelled);
+        if (viaGemini && !wasCancelled()) {
+          this._waGeminiStt = true;
+          timings.transcriptionProcessingDurationMs = Math.round(performance.now() - apiCallStart);
+          const reasoningStart = performance.now();
+          const text = await this.processTranscription(viaGemini, "openai", wasCancelled);
+          timings.reasoningProcessingDurationMs = Math.round(performance.now() - reasoningStart);
+          const source = (await this.isReasoningAvailable()) ? "openai-reasoned" : "openai";
+          return { success: true, text, rawText: viaGemini, source, timings };
+        }
       }
 
       // Route before reading a key: the resolver's fail-closed guards name the
@@ -4912,6 +4974,39 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       if (this._activeTranscriptionAbortController === requestController) {
         this._activeTranscriptionAbortController = null;
       }
+    }
+  }
+
+  // WhisperAsh: the Gemini engine runs only with the user's own Gemini key, off the account
+  // gateway (which forwards Groq and the older Gemini model only) and with cloud Groq selected.
+  async _whisperAshGeminiEngineReady() {
+    const s = getSettings();
+    if (getDictationEngine() !== "gemini" || s.useLocalWhisper || s.cloudTranscriptionProvider !== "groq") return false;
+    if (whisperAshAccountActive() || !window.electronAPI?.proxyGeminiTranscription) return false;
+    try {
+      return !!(await window.electronAPI?.getGeminiKey?.());
+    } catch {
+      return false;
+    }
+  }
+
+  // WhisperAsh Gemini engine: gemini-transcribe-1 verbatim (cleanup runs after), or null on any failure.
+  async _whisperAshGeminiTranscribe(audioBlob, language, wasCancelled) {
+    try {
+      const result = await window.electronAPI.proxyGeminiTranscription({
+        audioBuffer: await audioBlob.arrayBuffer(),
+        model: GEMINI_TRANSCRIBE_MODEL,
+        // Gemini auto-detects; a forced "en" (used for Groq Hinglish) could make it translate.
+        language: language && language !== "auto" && language !== "en" ? language : undefined,
+        keyterms: this.getKeyterms?.() || [],
+        mode: "verbatim",
+      });
+      if (result?.error) throw errorFromIpcResult(result);
+      const rawText = (result?.text || "").trim();
+      return rawText && !wasCancelled() ? rawText : null;
+    } catch (error) {
+      logger.warn("WhisperAsh: Gemini transcription failed; using Groq", { error: error?.message }, "transcription");
+      return null;
     }
   }
 

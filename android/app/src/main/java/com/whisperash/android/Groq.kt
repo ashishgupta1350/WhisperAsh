@@ -148,17 +148,29 @@ class GroqClient(private val http: OkHttpClient, private val target: () -> ApiTa
     }
 }
 
-/** Gemini backup transcription (Interactions API, model gemini-3.5-transcribe), as on the desktop. */
+/**
+ * Gemini: backup transcription (Interactions API, gemini-3.5-transcribe), and the Gemini dictation
+ * engine (gemini-transcribe-1 verbatim, then cleanup on Gemini 3.5 Flash-Lite), as on the desktop.
+ * [via] picks the target explicitly (the engine only runs on the user's own key).
+ */
 class GeminiClient(private val http: OkHttpClient, private val target: () -> ApiTarget?) {
+    // Cleanup must never hold the text back for long, as for Groq.
+    private val chatHttp = http.newBuilder().callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+
     fun available() = target() != null
 
-    fun transcribe(audio: File, mime: String, language: String, dictionary: List<String>): SttResult {
-        val t = target() ?: throw ApiException(401, "Gemini", "No Gemini key")
+    fun transcribe(
+        audio: File, mime: String, language: String, dictionary: List<String>,
+        model: String = MODEL, mode: String? = null, via: ApiTarget? = null,
+    ): SttResult {
+        val t = via ?: target() ?: throw ApiException(401, "Gemini", "No Gemini key")
         val cfg = JSONObject()
         if (language != "auto") cfg.put("language_codes", JSONArray().put(language))
         if (dictionary.isNotEmpty()) cfg.put("custom_vocabulary", JSONArray(dictionary))
+        // gemini-transcribe-1: "verbatim" keeps every word for the cleanup step.
+        if (mode != null) cfg.put("mode", mode)
         val body = JSONObject().apply {
-            put("model", MODEL)
+            put("model", model)
             put("input", JSONArray().put(JSONObject().apply {
                 put("type", "audio")
                 put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP))
@@ -194,12 +206,47 @@ class GeminiClient(private val http: OkHttpClient, private val target: () -> Api
                 }
                 out = parts.joinToString(" ")
             }
-            return SttResult(out.trim(), null, 0.0, MODEL, "gemini")
+            return SttResult(out.trim(), null, 0.0, model, "gemini")
+        }
+    }
+
+    /** Cleanup on a Gemini text model (generateContent, thinking at its lowest). */
+    fun chat(model: String, system: String, user: String, maxTokens: Int, via: ApiTarget? = null): CleanupResult {
+        val t = via ?: target() ?: throw ApiException(401, "Gemini", "No Gemini key")
+        fun textPart(s: String) = JSONArray().put(JSONObject().put("text", s))
+        val body = JSONObject().apply {
+            put("systemInstruction", JSONObject().put("parts", textPart(system)))
+            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", textPart(user))))
+            put("generationConfig", JSONObject().put("maxOutputTokens", maxTokens)
+                .put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal")))
+        }
+        val req = Request.Builder().url("${t.base}/v1beta/models/$model:generateContent")
+            .apply { if (t.viaAccount) header("Authorization", "Bearer ${t.token}") else header("x-goog-api-key", t.token) }
+            .post(body.toString().toRequestBody(GroqClient.JSON)).build()
+        val res = try {
+            chatHttp.newCall(req).execute()
+        } catch (e: IOException) {
+            throw ApiException(0, "Gemini", "No connection to Gemini")
+        }
+        res.use {
+            val text = it.body.string()
+            if (!it.isSuccessful) throw GroqClient.errorFrom(if (t.viaAccount) "WhisperAsh" else "Gemini", it.code, text, t.viaAccount)
+            val json = JSONObject(text)
+            val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+            val out = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                if (!p.optBoolean("thought", false)) out.append(p.optString("text", ""))
+            }
+            val tokens = json.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
+            return CleanupResult(out.toString(), model, tokens)
         }
     }
 
     companion object {
         const val MODEL = "gemini-3.5-transcribe"
+        const val TRANSCRIBE_MODEL = "gemini-transcribe-1"
+        const val CLEANUP_MODEL = "gemini-3.5-flash-lite"
         const val BASE = "https://generativelanguage.googleapis.com"
     }
 }

@@ -72,7 +72,7 @@ class PromptsTest {
         assertEquals("work", Prompts.appCategory("com.Slack"))
         assertEquals("other", Prompts.appCategory("com.android.chrome"))
         val p = Prompts.buildCleanupSystemPrompt("", "auto", "roman", emptyList(), "personal" to "very_casual")
-        assertTrue(p.contains("The text is a personal chat message. Apply this tone: very casual"))
+        assertTrue(p.contains("The text is a personal chat message. Style: all lowercase and light punctuation"))
     }
 
     @Test fun whisperPromptHasBiasThenDictionary() {
@@ -105,16 +105,18 @@ class PromptsTest {
 
     @Test fun trimmedPromptMatchesDesktop() {
         val p = Prompts.buildCleanupSystemPrompt("Ash", "auto", "roman", emptyList(), null)
-        // Rule first, the 3 Hinglish examples (the phone one must stay), no WRONG example, 2 English examples.
+        // Rule first, the 3 Hinglish examples (the phone one must stay), no WRONG example, 5 English examples
+        // (the 2026-12-11 word-keeping prompt adds self-correction, list and paragraph examples).
         assertTrue(p.startsWith("LANGUAGE AND SCRIPT (most important rule"))
         assertTrue(p.contains("Output: Apna phone connect kar diya hai, toh you can use the phone."))
         assertTrue(p.contains("Output: Main Hindi mein bol raha hoon"))
         assertTrue(p.contains("Output: Bhai, kal ki meeting cancel ho gayi hai"))
         assertFalse(p.contains("WRONG"))
-        assertEquals(2, Regex("\nInput: [a-z]").findAll(p.substringAfter("\nEXAMPLES:")).count())
+        assertEquals(5, Regex("\nInput: [a-z]").findAll(p.substringAfter("\nEXAMPLES:")).count())
         assertTrue(p.contains("addressed to \"Ash\""))
-        // Desktop measured ~720 tokens for the fixed part (was ~1,110); keep Android in the same range.
-        assertTrue("prompt grew to ${p.length} chars", p.length < 3300)
+        // The base prompt is the desktop's en cleanupPrompt (~1,000 tokens since the formatting rules); keep
+        // Android in the same range.
+        assertTrue("prompt grew to ${p.length} chars", p.length < 6000)
     }
 
     @Test fun whisperLanguageFollowsScript() {

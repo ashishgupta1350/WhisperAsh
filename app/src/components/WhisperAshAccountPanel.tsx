@@ -6,6 +6,7 @@ import { Input } from "./ui/input";
 import { SectionHeader, SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
 import type { WhisperAshState } from "../utils/whisperashSettingsSync";
 import { useSettingsStore } from "../stores/settingsStore";
+import { type DictationEngine, getDictationEngine, setDictationEngine } from "../utils/whisperashDictationEngine";
 
 // Cleanup mode, the same two choices as the Android app (synced through `cleanupModel`).
 const PRECISE_MODEL = "openai/gpt-oss-120b";
@@ -81,22 +82,39 @@ export default function WhisperAshAccountPanel() {
   const [newPassword, setNewPassword] = useState("");
   const [geminiSaved, setGeminiSaved] = useState(false);
   const [geminiInput, setGeminiInput] = useState("");
+  const [groqSaved, setGroqSaved] = useState(false);
+  const [groqInput, setGroqInput] = useState("");
   const [deepgramSaved, setDeepgramSaved] = useState(false);
   const [deepgramInput, setDeepgramInput] = useState("");
+  const [engine, setEngine] = useState<DictationEngine>(getDictationEngine);
   const api = (window as unknown as { electronAPI?: Record<string, (...a: unknown[]) => Promise<unknown>> }).electronAPI;
   const cleanupModel = useSettingsStore((s) => s.cleanupModel);
   const setCleanupModel = useSettingsStore((s) => s.setCleanupModel);
+  const setGeminiApiKey = useSettingsStore((s) => s.setGeminiApiKey);
+  const setGroqApiKey = useSettingsStore((s) => s.setGroqApiKey);
 
   useEffect(() => {
     api?.getGeminiKey?.().then((k) => setGeminiSaved(!!k));
+    api?.getGroqKey?.().then((k) => setGroqSaved(!!k));
     api?.getDeepgramKey?.().then((k) => setDeepgramSaved(!!k));
   }, [api]);
 
-  const saveGemini = async (value: string) => {
-    await api?.saveGeminiKey?.(value.trim());
-    const k = await api?.getGeminiKey?.();
-    setGeminiSaved(!!k);
+  const chooseEngine = (next: DictationEngine) => {
+    setDictationEngine(next);
+    setEngine(next);
+  };
+
+  // The store's setters save the key (encrypted, this PC only) and clear the cached copies.
+  const saveGemini = (value: string) => {
+    setGeminiApiKey(value.trim());
+    setGeminiSaved(!!value.trim());
     setGeminiInput("");
+  };
+
+  const saveGroq = (value: string) => {
+    setGroqApiKey(value.trim());
+    setGroqSaved(!!value.trim());
+    setGroqInput("");
   };
 
   const saveDeepgram = async (value: string) => {
@@ -296,6 +314,92 @@ export default function WhisperAshAccountPanel() {
       </SettingsPanel>
 
       <SectionHeader
+        title="Dictation engine"
+        description="Gemini (default): Gemini Transcribe 1 with your dictionary, then cleanup on Gemini 3.5 Flash-Lite. Most accurate, about 2–3 s. Fast: Groq Whisper and Groq cleanup, about 1 s. If Gemini is busy or fails, that dictation uses Groq. Synced with your phone."
+      />
+      <SettingsPanel>
+        <SettingsPanelRow>
+          <SettingsRow
+            label="Engine"
+            description={
+              account
+                ? "Your WhisperAsh account runs on Groq. To use Gemini, choose My own keys under Speech engine."
+                : engine === "gemini"
+                  ? geminiSaved
+                    ? "Gemini, with Groq as the fallback"
+                    : "Gemini: add your Gemini key below. Until then dictation uses Groq."
+                  : "Fast (Groq)"
+            }
+          >
+            <div className="flex gap-2">
+              <Button size="sm" variant={engine === "gemini" ? "default" : "outline"} onClick={() => chooseEngine("gemini")}>
+                Gemini (default)
+              </Button>
+              <Button size="sm" variant={engine === "groq" ? "default" : "outline"} onClick={() => chooseEngine("groq")}>
+                Fast (Groq)
+              </Button>
+            </div>
+          </SettingsRow>
+        </SettingsPanelRow>
+        <SettingsPanelRow>
+          <SettingsRow
+            label="Gemini API key"
+            description={
+              geminiSaved
+                ? "Saved on this PC, encrypted."
+                : "Free key: aistudio.google.com/apikey. Stored only on this PC, encrypted."
+            }
+          >
+            <div className="flex gap-2">
+              <Input
+                className="w-64 h-8 text-xs"
+                type="password"
+                placeholder={geminiSaved ? "•••••••• (saved)" : "Paste Gemini API key"}
+                value={geminiInput}
+                onChange={(e) => setGeminiInput(e.target.value)}
+              />
+              <Button size="sm" disabled={!geminiInput.trim()} onClick={() => saveGemini(geminiInput)}>
+                Save
+              </Button>
+              {geminiSaved ? (
+                <Button size="sm" variant="outline" onClick={() => saveGemini("")}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          </SettingsRow>
+        </SettingsPanelRow>
+        <SettingsPanelRow>
+          <SettingsRow
+            label="Groq API key"
+            description={
+              groqSaved
+                ? "Saved on this PC, encrypted."
+                : "Free key: console.groq.com/keys. Needed for Fast mode and as Gemini's fallback."
+            }
+          >
+            <div className="flex gap-2">
+              <Input
+                className="w-64 h-8 text-xs"
+                type="password"
+                placeholder={groqSaved ? "•••••••• (saved)" : "Paste Groq API key"}
+                value={groqInput}
+                onChange={(e) => setGroqInput(e.target.value)}
+              />
+              <Button size="sm" disabled={!groqInput.trim()} onClick={() => saveGroq(groqInput)}>
+                Save
+              </Button>
+              {groqSaved ? (
+                <Button size="sm" variant="outline" onClick={() => saveGroq("")}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          </SettingsRow>
+        </SettingsPanelRow>
+      </SettingsPanel>
+
+      <SectionHeader
         title="Speech engine"
         description="WhisperAsh account: no keys needed, a daily word allowance. My own keys: this PC calls Groq (and Gemini) directly with your keys, no WhisperAsh limit."
       />
@@ -308,7 +412,7 @@ export default function WhisperAshAccountPanel() {
                 ? state?.signedIn
                   ? "WhisperAsh account"
                   : "WhisperAsh account: sign in above to start dictating"
-                : "My own keys (Groq key under AI models)"
+                : "My own keys (set them under Dictation engine)"
             }
           >
             <div className="flex gap-2">
@@ -407,31 +511,10 @@ export default function WhisperAshAccountPanel() {
       {!account ? (
         <>
           <SectionHeader
-            title="Backup engine (Gemini)"
-            description="If Groq fails (daily limit, bad key, outage), WhisperAsh sends the same recording to Google Gemini automatically. Free key: aistudio.google.com/apikey. Stored only on this PC, encrypted."
+            title="Meeting backup (Deepgram)"
+            description="Record meeting uses Gemini (the key under Dictation engine). Stored only on this PC, encrypted."
           />
           <SettingsPanel>
-            <SettingsPanelRow>
-              <SettingsRow label="Gemini API key" description={geminiSaved ? "Saved: backup is on." : "Not set: backup is off."}>
-                <div className="flex gap-2">
-                  <Input
-                    className="w-64 h-8 text-xs"
-                    type="password"
-                    placeholder={geminiSaved ? "•••••••• (saved)" : "Paste Gemini API key"}
-                    value={geminiInput}
-                    onChange={(e) => setGeminiInput(e.target.value)}
-                  />
-                  <Button size="sm" disabled={!geminiInput.trim()} onClick={() => saveGemini(geminiInput)}>
-                    Save
-                  </Button>
-                  {geminiSaved ? (
-                    <Button size="sm" variant="outline" onClick={() => saveGemini("")}>
-                      Remove
-                    </Button>
-                  ) : null}
-                </div>
-              </SettingsRow>
-            </SettingsPanelRow>
             <SettingsPanelRow>
               <SettingsRow
                 label="Deepgram API key"
@@ -465,7 +548,7 @@ export default function WhisperAshAccountPanel() {
       ) : null}
 
       <SectionHeader
-        title="Cleanup mode"
+        title="Groq cleanup model (Fast mode)"
         description="Faster (default) uses Qwen 3.8 27B: keeps your wording, about 0.3–0.5 s quicker. Precise uses GPT-OSS 120B: stronger on Hindi and Hinglish, but can shorten long English dictations. Each has its own free Groq allowance. Synced with your other devices."
       />
       <SettingsPanel>
